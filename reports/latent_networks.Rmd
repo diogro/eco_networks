@@ -916,3 +916,312 @@ Rscript -e 'rmarkdown::render("reports/latent_networks.Rmd")'
 ```
 
 Requires rgraphtool ≥ 0.7.2 (`llr_block_state()`, branch `llr-state`).
+
+## 11. A shared metaweb, co-occurrence and a learned density
+
+Sections 8–9 left three gaps: phenological mismatch was read as "hard to
+see" rather than "cannot happen", nothing tied the density of the latent
+networks to data, and each site-year was reconstructed on its own although
+the same species pairs recur across sites and years. This model addresses
+all three at once (`R/reconstruct_metaweb.R`):
+
+1. **Metaweb.** One latent bipartite network *M* over all
+   `r length(unique(read.csv("data/reconstruction_metaweb/metaweb.csv")$plant))` plants
+   and `r length(unique(read.csv("data/reconstruction_metaweb/metaweb.csv")$pollinator))` bees
+   says which pairs *can* interact, with the nested bipartite block-model
+   prior. It is shared by all 129 site-years, so a pair recorded anywhere is
+   known to be possible and a pair never recorded despite many good chances
+   becomes unlikely.
+2. **Local links and co-occurrence.** In site-year *k*, a compatible pair
+   interacts with probability ρ<sub>kij</sub>, where
+   logit ρ<sub>kij</sub> = *u*<sub>k</sub> + *r*<sub>1</sub> · log(overlap<sub>kij</sub>).
+   The overlap is the Bhattacharyya coefficient between the two species'
+   activity profiles over the dates sampled in *k* (1: same timing, 0: never
+   active together), so species that do not co-occur cannot interact.
+3. **Density.** *u*<sub>k</sub> is the local density of network *k*, with
+   *u*<sub>k</sub> ~ N(μ, σ²) learned across networks.
+4. **Detection** as in section 9.
+
+Priors: *b*, *r*<sub>1</sub>, μ ~ N(0, 2²), σ ~ half-N(0, 1). The sampler
+alternates the metaweb (rgraphtool `llr_block_state()`, with the local links
+integrated out of its per-pair likelihood ratio), the local links, the
+detection parameters and the density parameters. Four chains of 20,000
+iterations, the last 10,000 kept, about 25 min each.
+
+```{r mw-results}
+mw_dir <- "data/reconstruction_metaweb"
+mw_par <- read.csv(file.path(mw_dir, "params.csv")) |> filter(kept) |>
+  mutate(chain = factor(chain))
+mw_pairs <- read.csv(file.path(mw_dir, "pairs.csv"))
+mw_networks <- read.csv(file.path(mw_dir, "networks.csv")) |>
+  mutate(status = factor(status, levels = names(pal_status)),
+         ratio = links_expected / links_observed)
+mw_meta <- read.csv(file.path(mw_dir, "metaweb.csv"))
+mw_cp <- filter(mw_meta, n_networks > 0)
+mw_med <- sapply(select(mw_par, b0, b1, b2, r1, mu, sigma), median)
+```
+
+### Parameters
+
+```{r mw-trace, fig.height = 6.5}
+mw_par |>
+  filter(iter %% 20 == 0) |>
+  select(iter, chain, `b0 (intercept)` = b0, `b1 (bee activity)` = b1,
+         `b2 (plant visitation)` = b2, `r1 (co-occurrence)` = r1,
+         `mu (mean density, logit)` = mu, `sigma (density SD)` = sigma,
+         `Metaweb links, co-occurring pairs` = metaweb_links_cooccurring,
+         `Local links, all networks` = local_links) |>
+  pivot_longer(-c(iter, chain)) |>
+  ggplot(aes(iter, value, colour = chain)) +
+  geom_line(linewidth = 0.3, alpha = 0.8) +
+  facet_wrap(~name, scales = "free_y", ncol = 2) +
+  scale_colour_manual(values = c("#257de0", "#f47230", "#00b894", "#f2a600"),
+                      labels = paste("chain", 1:4)) +
+  labs(x = "Iteration (kept part)", y = NULL,
+       title = "Posterior of the metaweb model",
+       subtitle = "Four chains, every 20th kept iteration")
+```
+
+```{r mw-table}
+mw_par |>
+  summarise(across(c(b0, b1, b2, r1, mu, sigma, metaweb_links_cooccurring, local_links),
+                   list(med = median, lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975),
+                        rhat = ~ ab_rhat(.x, chain)))) |>
+  pivot_longer(everything(), names_to = c("Parameter", ".value"),
+               names_pattern = "(.*)_(med|lo|hi|rhat)") |>
+  transmute(Parameter = recode(Parameter, b0 = "b0 (intercept)", b1 = "b1 (bee activity)",
+                               b2 = "b2 (plant visitation)", r1 = "r1 (co-occurrence)",
+                               mu = "mu (mean local density, logit)",
+                               sigma = "sigma (SD of local density)",
+                               metaweb_links_cooccurring = "Metaweb links among co-occurring pairs",
+                               local_links = "Local links, all networks"),
+            Median = signif(med, 3), `95% interval` = sprintf("%.3g – %.3g", lo, hi),
+            `R-hat` = sprintf("%.3f", rhat))
+```
+
+### Co-occurrence
+
+```{r mw-overlap, fig.height = 3.8}
+ov_grid <- seq(0.15, 1, length.out = 80)
+rho_draws <- mw_par |> slice_sample(n = 300)
+rho <- plogis(outer(rho_draws$mu, rep(1, length(ov_grid))) + outer(rho_draws$r1, log(ov_grid)))
+rho_df <- tibble(overlap = ov_grid, med = apply(rho, 2, median),
+                 lo = apply(rho, 2, quantile, 0.025), hi = apply(rho, 2, quantile, 0.975))
+ov_bins <- mw_pairs |>
+  mutate(bin = cut(overlap, c(0, 0.4, 0.6, 0.7, 0.8, 0.9, 0.95, 1), include.lowest = TRUE)) |>
+  group_by(bin) |>
+  summarise(overlap = median(overlap), pairs = n(), recorded = mean(n_detected > 0),
+            unrec_prob = mean(prob[n_detected == 0]), .groups = "drop")
+p_rho <- ggplot(rho_df, aes(overlap, med)) +
+  geom_ribbon(aes(ymin = lo, ymax = hi), fill = "#257de0", alpha = 0.2) +
+  geom_line(colour = "#257de0", linewidth = 0.8) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = "Phenological overlap in the site-year", y = "P(interact | compatible)",
+       title = "Local realisation of a metaweb link",
+       subtitle = "Typical network (u = mu); median and 95% band")
+p_ovb <- ov_bins |>
+  select(overlap, `Recorded` = recorded, `Unrecorded: P(real interaction)` = unrec_prob) |>
+  pivot_longer(-overlap) |>
+  ggplot(aes(overlap, value, colour = name)) +
+  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
+  scale_colour_manual(values = unname(pal_link[1:2])) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = "Phenological overlap (bin median)", y = "Share of local pairs",
+       title = "Pairs by overlap")
+p_rho + p_ovb
+```
+
+### Where the inferred links come from, again
+
+```{r mw-source, fig.height = 3.8}
+p_any_mw <- ab_dd |>
+  mutate(d = 1 - exp(-exp(mw_med["b0"] + mw_med["b1"] * za + mw_med["b2"] * zb))) |>
+  group_by(dyad) |> summarise(p_any = 1 - prod(1 - d), .groups = "drop")
+bins <- c(0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1)
+bin_lab <- c("< 5%", "5–10%", "10–20%", "20–40%", "40–60%", "60–80%", "> 80%")
+src_cmp <- bind_rows(
+  ab_pairs |> left_join(p_any, by = "dyad") |> mutate(model = "Abundance model (section 9)"),
+  mw_pairs |> left_join(p_any_mw, by = "dyad") |> mutate(model = "Metaweb model")
+) |>
+  mutate(bin = cut(p_any, bins, include.lowest = TRUE, labels = bin_lab)) |>
+  group_by(model, bin) |>
+  summarise(pairs = n(), detectability = mean(p_any), recorded = mean(n_detected > 0),
+            unrec_prob = mean(prob[n_detected == 0]), links = sum(prob), .groups = "drop")
+ggplot(src_cmp, aes(bin, unrec_prob, fill = model)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.75, colour = "white", linewidth = 0.4) +
+  scale_fill_manual(values = unname(pal_link[1:2])) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = "P(recorded at least once | real interaction), each model's own detection",
+       y = "Mean P(real interaction)",
+       title = "Unrecorded pairs: link probability vs how detectable they were")
+```
+
+```{r mw-calibration, fig.height = 3.8}
+src_cmp |>
+  ggplot(aes(detectability, recorded, colour = model)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_line(linewidth = 0.8) + geom_point(aes(size = pairs)) +
+  scale_colour_manual(values = unname(pal_link[1:2])) +
+  scale_size_area(max_size = 4, guide = "none") +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  labs(x = "Mean detectability of the bin (if every pair interacted)",
+       y = "Share of pairs recorded",
+       title = "Recorded share vs detectability",
+       subtitle = "On the dashed line, every pair would be a real interaction")
+```
+
+### Repeat records
+
+```{r mw-ppc, fig.height = 3.8}
+mw_ppc <- ppc_abund(slice_sample(mw_par, n = 100))
+bind_rows(lapply(3:5, function(n) {
+  rp <- rec_pairs |> filter(n == !!n)
+  tibble(n_dates = paste(n, "sampling dates"), x = 1:n,
+         `Recorded pairs` = as.numeric(table(factor(rp$x, levels = 1:n))) / nrow(rp),
+         `Abundance model (section 9)` = Reduce(`+`, ab_ppc$prob[ab_ppc$n == n]) / nrow(rp),
+         `Metaweb model` = Reduce(`+`, mw_ppc$prob[mw_ppc$n == n]) / nrow(rp))
+})) |>
+  pivot_longer(-c(n_dates, x)) |>
+  mutate(name = factor(name, levels = c("Recorded pairs", "Abundance model (section 9)",
+                                        "Metaweb model"))) |>
+  ggplot(aes(factor(x), value, fill = name)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.75, colour = "white", linewidth = 0.4) +
+  facet_wrap(~n_dates, scales = "free_x") +
+  scale_fill_manual(values = unname(pal_link)) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Dates on which the pair was recorded", y = "Share of recorded pairs",
+       title = "Recorded pairs: how many dates they were seen on")
+```
+
+### The metaweb
+
+```{r mw-metaweb, fig.height = 3.8}
+mw_cp |>
+  mutate(nk = cut(n_networks, c(0, 1, 2, 4, 8, 16, 200),
+                  labels = c("1", "2", "3–4", "5–8", "9–16", "> 16")),
+         recorded = if_else(n_recorded > 0, "Recorded somewhere", "Never recorded")) |>
+  group_by(nk, recorded) |>
+  summarise(prob = mean(prob), pairs = n(), .groups = "drop") |>
+  ggplot(aes(nk, prob, colour = recorded, group = recorded)) +
+  geom_line(linewidth = 0.8) + geom_point(aes(size = pairs)) +
+  scale_colour_manual(values = unname(pal_link[1:2])) +
+  scale_size_area(max_size = 4, guide = "none") +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  labs(x = "Site-years in which both species were recorded", y = "Mean P(metaweb link)",
+       title = "Metaweb: can the two species interact at all?")
+```
+
+### Inferred networks
+
+```{r mw-links-table}
+bind_rows(
+  networks |> group_by(Status = status) |>
+    summarise(Model = "1. Pooled Beta", Recorded = sum(links_observed), Expected = sum(links_expected)),
+  ab_networks |> group_by(Status = status) |>
+    summarise(Model = "2. Abundance", Recorded = sum(links_observed), Expected = sum(links_expected)),
+  mw_networks |> group_by(Status = status) |>
+    summarise(Model = "3. Metaweb", Recorded = sum(links_observed), Expected = sum(links_expected))
+) |>
+  mutate(`Expected ÷ recorded` = sprintf("%.2f", Expected / Recorded),
+         Expected = round(Expected)) |>
+  arrange(Status, Model)
+```
+
+```{r mw-links, fig.height = 4.2}
+ggplot(mw_networks, aes(factor(n_dates), ratio)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA, colour = ink_2, fill = NA) +
+  geom_jitter(aes(colour = status), width = 0.12, size = 1.8, alpha = 0.8, stroke = 0) +
+  scale_colour_manual(values = pal_status) +
+  labs(x = "Sampling dates", y = "Expected ÷ recorded links",
+       title = "Metaweb model: gap by effort")
+```
+
+```{r mw-matrices, fig.width = 10, fig.height = 13}
+plot_matrix_mw <- function(sy) {
+  d <- mw_pairs |> filter(site_year == sy)
+  plant_ord <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |> pull(plant)
+  pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(-k) |> pull(pollinator)
+  nw <- mw_networks |> filter(site_year == sy)
+  d |>
+    mutate(plant = factor(plant, levels = plant_ord),
+           pollinator = factor(pollinator, levels = pol_ord)) |>
+    ggplot(aes(pollinator, plant)) +
+    geom_tile(aes(fill = prob), colour = "white", linewidth = 0.4) +
+    geom_point(data = ~ filter(.x, n_detected > 0), aes(size = n_detected),
+               colour = ink, stroke = 0) +
+    scale_fill_gradientn(colours = ramp_blue, limits = c(0, 1), name = "P(real interaction)") +
+    scale_size_area(max_size = 2.6, limits = c(0, 6), breaks = 1:5, name = "Dates recorded") +
+    labs(x = NULL, y = NULL,
+         title = sprintf("%s (%s, %d dates)", sy, nw$status, nw$n_dates),
+         subtitle = sprintf("%d recorded links, %.1f expected", nw$links_observed,
+                            nw$links_expected)) +
+    theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 6.5),
+          axis.text.y = element_text(size = 7), panel.grid = element_blank(),
+          legend.position = "right", legend.title = element_text(size = 9))
+}
+(plot_matrix_mw(examples[1]) + plot_matrix_mw(examples[3])) /
+  (plot_matrix_mw(examples[4]) + plot_matrix_mw(examples[2])) +
+  plot_layout(guides = "collect", heights = c(1, 1.4))
+```
+
+```{r mw-convergence}
+tibble(`Local pairs differing by > 0.2 between chains` =
+         sprintf("%.1f%%", 100 * mean(mw_pairs$prob_chain_range > 0.2)),
+       `Metaweb pairs differing by > 0.2 between chains` =
+         sprintf("%.1f%%", 100 * mean(mw_cp$prob_chain_range > 0.2)),
+       `Chain SD of network totals (median)` =
+         sprintf("%.2f links", median(mw_networks$links_expected_chain_sd)))
+```
+
+### What this shows
+
+- **The three fixes work as intended.**
+  - *Co-occurrence:* *r*<sub>1</sub> ≈ `r sprintf("%.1f", mw_med["r1"])`, so
+    a compatible pair interacts with probability roughly proportional to
+    overlap<sup>`r sprintf("%.1f", mw_med["r1"])`</sup>. Unrecorded pairs
+    with little overlap now get the *lowest* link probabilities, not the
+    highest.
+  - *Metaweb:* a pair never recorded together gets a lower metaweb
+    probability the more site-years it had to show up: about 0.76 after one
+    site-year, falling to 0.07 for the few pairs together in more than 16.
+  - *Ordering:* unrecorded pairs now lose link probability steadily as their
+    detectability rises.
+- **The networks are still dense, and this time the data seem to support
+  it.**
+  - The model infers `r format(round(sum(mw_networks$links_expected)), big.mark = ",")`
+    local links (`r sprintf("%.1f", sum(mw_networks$links_expected) / sum(mw_networks$links_observed))`×
+    recorded, connectance `r sprintf("%.0f%%", 100 * sum(mw_networks$links_expected) / sum(mw_networks$n_pairs))`),
+    down from 3.8× and 90% in section 9.
+  - The local density is close to saturated: μ ≈ `r sprintf("%.1f", mw_med["mu"])`,
+    so a compatible pair that fully overlaps almost always interacts.
+  - About 80% of co-occurring pairs are metaweb links. Most are pairs that
+    were together in only one or two site-years, where "never recorded" is
+    weak evidence.
+  - The calibration plot shows why: binned by detectability, the share of
+    pairs recorded is 80–100% of the bin's detectability. Abundance alone
+    nearly explains which co-occurring pairs get recorded and which do not.
+  - The number of dates each recorded pair was seen on does not argue for
+    sparser networks. Both abundance-driven models already predict slightly
+    *more* repeat records than observed, which points to even lower or more
+    uneven detection, not fewer links.
+- **Density is only weakly identified.** Detection level (*b*<sub>0</sub>)
+  and network density trade off along a ridge. This model settled lower on
+  detection (−3.18 vs about −2.3 in section 9) and higher on realisation.
+  Separating the two needs independent information on detection: floral
+  abundance per species and date (the public hedgerow data only have site
+  diversity), or an informative prior on density.
+- **Convergence:** totals and parameters agree between chains (R-hat ≤ 1.03
+  for the parameters, 1.09 for metaweb links). Individual metaweb pairs mix
+  slowly (`r sprintf("%.0f%%", 100 * mean(mw_cp$prob_chain_range > 0.2))`
+  differ by more than 0.2 between chains), so pair-level metaweb
+  probabilities need longer runs before being used.
+
+## 12. Reproducing the metaweb model
+
+```
+for k in 1 2 3 4; do Rscript R/reconstruct_metaweb.R chain $k & done; wait
+Rscript R/reconstruct_metaweb.R combine
+Rscript -e 'rmarkdown::render("reports/latent_networks.Rmd")'
+```
+
+Needs the outputs of section 10 (`data/abundance/`) and rgraphtool ≥ 0.7.2.
