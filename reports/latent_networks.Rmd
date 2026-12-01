@@ -468,3 +468,451 @@ Rscript -e 'rmarkdown::render("reports/latent_networks.Rmd")'
 ```
 
 Requires rgraphtool ≥ 0.7.1.
+
+## 8. Bee activity and plant visitation
+
+*Added 1 December 2026.* Section 4 showed that detection varies between pairs
+more than a Beta distribution captures. A likely cause is abundance: common,
+active bees on much-visited plants should be recorded on more dates. The
+specimen table supports a relative abundance for bees, but not for plants:
+
+- **Bees:** number of specimens of a species netted on a sampling date (all
+  plants). Netting was standardised (1 h per transect, dates in random
+  order), so this measures how active the species was on flowers that day.
+- **Plants:** there are no floral surveys per species in this data, only
+  site-level totals. As a stand-in we use the number of bee specimens netted
+  on the plant per date. It mixes flower abundance with attractiveness and
+  comes from the same records as the links, so results that depend on it
+  are partly circular.
+
+Both are smoothed with the same Poisson-lognormal GLMM (lme4), fitted over
+every species recorded at a site in any year × every date that site was
+sampled, zeros included (`R/abundance.R`):
+
+`count ~ doy + doy² + (1 + doy + doy² | species) + (1 | site-year) + (1 | species:site) + (1 | species:site-year) + (1 | observation)`
+
+The **activity** of a species on a date is the model's expected count,
+without the observation-level noise, so it borrows strength across dates,
+sites and years instead of being the raw count.
+
+```{r abund-data}
+a_fits <- readRDS("data/abundance/fits.rds")
+a_bee <- read.csv("data/abundance/bee_activity.csv")
+a_plant <- read.csv("data/abundance/plant_activity.csv")
+
+vc <- bind_rows(lapply(names(a_fits), function(w) {
+  a_fits[[w]]$varcorr |>
+    filter(is.na(var2)) |>
+    transmute(model = ifelse(w == "bee", "Bees", "Plants"),
+              term = paste(grp, var1, sep = ": "), sd = sdcor)
+}))
+vc |>
+  mutate(term = recode(term,
+                       "obs: (Intercept)" = "Observation (overdispersion)",
+                       "sp_site_year: (Intercept)" = "Species × site-year",
+                       "sp_site: (Intercept)" = "Species × site",
+                       "species: (Intercept)" = "Species",
+                       "species: doy_s" = "Species: seasonal slope",
+                       "species: doy_s2" = "Species: seasonal curvature",
+                       "site_year: (Intercept)" = "Site-year")) |>
+  tidyr::pivot_wider(names_from = model, values_from = sd) |>
+  mutate(across(c(Bees, Plants), ~ sprintf("%.2f", .x))) |>
+  rename(`Random effect (SD, log scale)` = term)
+```
+
+Species differ most (and in their seasonal timing), but the same species
+also varies a lot between sites and between years at a site.
+
+```{r abund-season, fig.height = 5.2}
+top_bees <- a_bee |> group_by(species) |> summarise(n = sum(count)) |>
+  slice_max(n, n = 6) |> pull(species)
+grid <- tibble(doy = seq(95, 230, by = 1)) |> mutate(doy_s = (doy - 160) / 30)
+curves <- bind_rows(lapply(top_bees, function(sp) {
+  cf <- a_fits$bee$species_coef[sp, ]
+  mutate(grid, species = sp,
+         activity = exp(cf[["(Intercept)"]] + cf[["doy_s"]] * doy_s +
+                          cf[["doy_s2"]] * doy_s^2 + a_fits$bee$s2_obs / 2))
+}))
+a_bee |>
+  filter(species %in% top_bees) |>
+  ggplot(aes(doy, count)) +
+  geom_jitter(width = 1.5, height = 0.15, size = 0.9, alpha = 0.35, colour = "#84b9f3",
+              stroke = 0) +
+  geom_line(data = curves, aes(y = activity), colour = "#1b64be", linewidth = 0.9) +
+  facet_wrap(~species, ncol = 3) +
+  scale_y_continuous(trans = "sqrt") +
+  labs(x = "Day of year", y = "Specimens per date (square-root scale)",
+       title = "Seasonal activity of the six most-recorded bees",
+       subtitle = "Points: counts per site and date; line: the species' curve at an average site")
+```
+
+```{r abund-fit, fig.height = 3.8}
+bind_rows(mutate(a_fits$bee$totals, what = "Bees"),
+          mutate(a_fits$plant$totals, what = "Plants")) |>
+  ggplot(aes(observed + 1, fitted + 1)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_point(size = 1.2, alpha = 0.35, colour = "#257de0", stroke = 0) +
+  facet_wrap(~what) +
+  scale_x_log10() + scale_y_log10() +
+  labs(x = "Recorded specimens in the site-year + 1", y = "Expected (activity) + 1",
+       title = "Activity models: site-year totals per species",
+       subtitle = "Shrinkage pulls rare records up and single big counts down")
+```
+
+For bees the expected totals follow the records, pulled towards the species
+mean at both ends. For plants they run above the records over most of the
+range (about 1.5× for plants with 10–50 records): the lognormal mean
+correction appears too generous under the fast approximation used
+(`nAGQ = 0`). Both activities enter the detection model centred on the log
+scale, so a uniform scale error is absorbed by the intercept, but this one is
+not uniform; refitting with the Laplace approximation is a cheap check to do
+next.
+
+## 9. Detection driven by abundance
+
+We replace the Beta-distributed detection of section 2 with one that depends
+on the activity of the bee and the plant **on each sampling date**. For a
+real interaction between plant *i* and bee *j*, the chance it is recorded on
+date *t* is
+
+*d<sub>ijt</sub>* = 1 − exp(−λ<sub>ijt</sub>),  log λ<sub>ijt</sub> =
+*b*<sub>0</sub> + *b*<sub>1</sub> · log(bee activity<sub>jt</sub>) +
+*b*<sub>2</sub> · log(plant visitation<sub>it</sub>)
+
+with both logs centred, so *b*<sub>1</sub> and *b*<sub>2</sub> are
+elasticities: how fast the recording rate grows with activity (1 would be
+proportional). Dates are independent given the link, which brings phenology
+in: a bee that was not flying on a date is not expected to be recorded on it.
+Everything else is as before (q = 10<sup>−4</sup>, nested bipartite block
+model per network). (*b*<sub>0</sub>, *b*<sub>1</sub>, *b*<sub>2</sub>) have
+N(0, 2²) priors and are learned jointly from all 129 networks; the networks
+are sampled with rgraphtool's new `llr_block_state()` (0.7.2), which takes
+the per-pair log-likelihood ratio of any such model. Four chains of 30,000
+iterations, the last 10,000 kept (`R/reconstruct_abundance.R`).
+
+```{r abund-results}
+ab_dir <- "data/reconstruction_abundance"
+ab_theta <- read.csv(file.path(ab_dir, "theta.csv")) |> filter(kept) |>
+  mutate(chain = factor(chain))
+ab_pairs <- read.csv(file.path(ab_dir, "pairs.csv"))
+ab_networks <- read.csv(file.path(ab_dir, "networks.csv")) |>
+  mutate(status = factor(status, levels = names(pal_status)),
+         ratio = links_expected / links_observed)
+ab_dd <- readRDS(file.path(ab_dir, "dyad_dates.rds"))
+```
+
+### Parameters
+
+```{r abund-theta, fig.height = 5}
+ab_theta |>
+  filter(iter %% 20 == 0) |>
+  select(iter, chain, `b0 (intercept)` = b0, `b1 (bee activity)` = b1,
+         `b2 (plant visitation)` = b2, `Latent links, all networks` = latent_links) |>
+  pivot_longer(-c(iter, chain)) |>
+  ggplot(aes(iter, value, colour = chain)) +
+  geom_line(linewidth = 0.3, alpha = 0.8) +
+  facet_wrap(~name, scales = "free_y", ncol = 2) +
+  scale_colour_manual(values = c("#257de0", "#f47230", "#00b894", "#f2a600"),
+                      labels = paste("chain", 1:4)) +
+  labs(x = "Iteration (kept part)", y = NULL,
+       title = "Posterior of the detection parameters",
+       subtitle = "Four chains, every 20th kept iteration")
+```
+
+```{r abund-theta-table}
+ab_rhat <- function(x, chain) {
+  n <- length(x) / length(unique(chain))
+  m <- tapply(x, chain, mean); v <- tapply(x, chain, var)
+  sqrt(((n - 1) / n * mean(v) + var(m)) / mean(v))
+}
+ab_theta |>
+  summarise(across(c(b0, b1, b2, latent_links),
+                   list(med = median, lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975),
+                        rhat = ~ ab_rhat(.x, chain)))) |>
+  pivot_longer(everything(), names_to = c("Parameter", ".value"),
+               names_pattern = "(.*)_(med|lo|hi|rhat)") |>
+  transmute(Parameter = recode(Parameter, b0 = "b0 (intercept)", b1 = "b1 (bee activity)",
+                               b2 = "b2 (plant visitation)",
+                               latent_links = "Latent links, all networks"),
+            Median = signif(med, 3), `95% interval` = sprintf("%.3g – %.3g", lo, hi),
+            `R-hat` = sprintf("%.3f", rhat))
+```
+
+```{r abund-curve, fig.height = 3.8}
+th_draws <- ab_theta |> slice_sample(n = 300)
+ma <- mean(log(ab_dd$bee_act)); mb <- mean(log(ab_dd$plant_act))
+qb <- quantile(log(ab_dd$plant_act), c(0.1, 0.5, 0.9))
+act_grid <- exp(seq(quantile(log(ab_dd$bee_act), 0.02), quantile(log(ab_dd$bee_act), 0.98),
+                    length.out = 80))
+curve_df <- bind_rows(lapply(seq_along(qb), function(k) {
+  lam <- outer(th_draws$b0 + th_draws$b2 * (qb[k] - mb), rep(1, length(act_grid))) +
+    outer(th_draws$b1, log(act_grid) - ma)
+  d <- 1 - exp(-exp(lam))
+  tibble(bee_act = act_grid, plant = names(qb)[k],
+         med = apply(d, 2, median), lo = apply(d, 2, quantile, 0.025),
+         hi = apply(d, 2, quantile, 0.975))
+})) |>
+  mutate(plant = factor(plant, levels = names(qb),
+                        labels = c("rarely visited plant (10%)", "median plant",
+                                   "much-visited plant (90%)")))
+ggplot(curve_df, aes(bee_act, med, colour = plant, fill = plant)) +
+  geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.2, colour = NA) +
+  geom_line(linewidth = 0.8) +
+  scale_x_log10() +
+  scale_colour_manual(values = unname(pal_link)) +
+  scale_fill_manual(values = unname(pal_link)) +
+  labs(x = "Bee activity on the date (expected specimens, log scale)",
+       y = "P(recorded on that date)",
+       title = "Chance that a real interaction is recorded on one date",
+       subtitle = "Posterior median and 95% band; x range: 2nd–98th percentile of dyad-dates")
+```
+
+### Does it fit better?
+
+The same check as section 4, now with each recorded pair's own dates and
+activities: under the abundance model, the number of dates a recorded pair is
+seen on follows from its per-date detection probabilities.
+
+```{r abund-ppc-calc}
+rec_dd <- ab_dd |> group_by(dyad) |> filter(sum(det) > 0) |> ungroup()
+rec_pairs <- rec_dd |>
+  group_by(dyad) |>
+  summarise(n = n(), x = sum(det), za = mean(za), zb = mean(zb), .groups = "drop")
+# P(seen on k dates | seen at least once), per pair, averaged over draws
+ppc_abund <- function(draws_th) {
+  out <- list()
+  for (n in sort(unique(rec_pairs$n))) {
+    ids <- rec_pairs$dyad[rec_pairs$n == n]
+    sub <- rec_dd[rec_dd$dyad %in% ids, ]
+    za <- matrix(sub$za, ncol = n, byrow = TRUE); zb <- matrix(sub$zb, ncol = n, byrow = TRUE)
+    acc <- matrix(0, length(ids), n)
+    for (r in seq_len(nrow(draws_th))) {
+      d <- 1 - exp(-exp(draws_th$b0[r] + draws_th$b1[r] * za + draws_th$b2[r] * zb))
+      P <- cbind(1, matrix(0, length(ids), n))
+      for (j in seq_len(n)) P <- P * (1 - d[, j]) + cbind(0, P[, -(n + 1), drop = FALSE]) * d[, j]
+      acc <- acc + P[, -1, drop = FALSE] / (1 - P[, 1])
+    }
+    out[[as.character(n)]] <- tibble(dyad = ids, n = n,
+                                     prob = lapply(seq_along(ids), function(i) acc[i, ] / nrow(draws_th)))
+  }
+  bind_rows(out)
+}
+stopifnot(all(table(rec_dd$dyad) == rec_pairs$n[match(as.numeric(names(table(rec_dd$dyad))), rec_pairs$dyad)]))
+ab_ppc <- ppc_abund(slice_sample(ab_theta, n = 100))
+beta_pred <- lapply(1:6, function(n) rowMeans(matrix(
+  sapply(seq_len(nrow(draws)), function(i) pred_x(n, draws$alpha[i], draws$beta[i])), nrow = n)))
+```
+
+```{r abund-ppc, fig.height = 3.8}
+bind_rows(lapply(3:5, function(n) {
+  rp <- rec_pairs |> filter(n == !!n)
+  ab <- Reduce(`+`, ab_ppc$prob[ab_ppc$n == n]) / nrow(rp)
+  tibble(n_dates = paste(n, "sampling dates"), x = 1:n,
+         `Recorded pairs` = as.numeric(table(factor(rp$x, levels = 1:n))) / nrow(rp),
+         `Pooled Beta (section 4)` = beta_pred[[n]],
+         `Abundance model` = ab)
+})) |>
+  pivot_longer(-c(n_dates, x)) |>
+  mutate(name = factor(name, levels = c("Recorded pairs", "Pooled Beta (section 4)", "Abundance model"))) |>
+  ggplot(aes(factor(x), value, fill = name)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.75, colour = "white", linewidth = 0.4) +
+  facet_wrap(~n_dates, scales = "free_x") +
+  scale_fill_manual(values = unname(pal_link)) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Dates on which the pair was recorded", y = "Share of recorded pairs",
+       title = "Recorded pairs: how many dates they were seen on")
+```
+
+The overall distribution only says so much. The sharper test is whether
+pairs of active species are seen on more dates, which the Beta model cannot
+express (it gives every pair the same detection distribution):
+
+```{r abund-ppc-activity, fig.height = 3.8}
+ab_ppc$p_multi <- vapply(ab_ppc$prob, function(p) 1 - p[1], 0)
+by_q <- rec_pairs |>
+  left_join(select(ab_ppc, dyad, p_multi), by = "dyad") |>
+  mutate(p_beta = vapply(n, function(k) 1 - beta_pred[[k]][1], 0)) |>
+  pivot_longer(c(za, zb), names_to = "covariate", values_to = "z") |>
+  group_by(covariate) |>
+  mutate(quintile = ntile(z, 5)) |>
+  group_by(covariate, quintile) |>
+  summarise(`Recorded pairs` = mean(x >= 2), `Pooled Beta (section 4)` = mean(p_beta),
+            `Abundance model` = mean(p_multi), pairs = n(), .groups = "drop") |>
+  mutate(covariate = recode(covariate, za = "by bee activity", zb = "by plant visitation"))
+by_q |>
+  pivot_longer(c(`Recorded pairs`, `Pooled Beta (section 4)`, `Abundance model`)) |>
+  mutate(name = factor(name, levels = c("Recorded pairs", "Pooled Beta (section 4)", "Abundance model"))) |>
+  ggplot(aes(quintile, value, colour = name)) +
+  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
+  facet_wrap(~covariate) +
+  scale_colour_manual(values = unname(pal_link)) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Quintile of the pair's mean activity (1 = lowest)",
+       y = "Recorded pairs seen on ≥ 2 dates",
+       title = "Repeat records rise with activity")
+```
+
+### Inferred networks
+
+```{r abund-links, fig.height = 4.4}
+cmp <- networks |>
+  select(site_year, status, n_dates, pooled = links_expected, observed = links_observed) |>
+  left_join(select(ab_networks, site_year, abundance = links_expected), by = "site_year")
+p_cmp <- ggplot(cmp, aes(pooled, abundance, colour = status)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_point(size = 2.2, alpha = 0.85, stroke = 0) +
+  scale_colour_manual(values = pal_status) +
+  expand_limits(x = 0, y = 0) +
+  labs(x = "Expected links, pooled Beta model", y = "Expected links, abundance model",
+       title = "Links per network: the two models")
+p_ratio2 <- ggplot(ab_networks, aes(factor(n_dates), ratio)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA, colour = ink_2, fill = NA) +
+  geom_jitter(aes(colour = status), width = 0.12, size = 1.8, alpha = 0.8, stroke = 0) +
+  scale_colour_manual(values = pal_status, guide = "none") +
+  labs(x = "Sampling dates", y = "Expected ÷ recorded links",
+       title = "Abundance model: gap by effort")
+p_cmp + p_ratio2 + plot_layout(widths = c(1.3, 1))
+```
+
+```{r abund-links-table}
+bind_rows(
+  networks |> group_by(Status = status) |>
+    summarise(Model = "Pooled Beta", Recorded = sum(links_observed), Expected = sum(links_expected)),
+  ab_networks |> group_by(Status = status) |>
+    summarise(Model = "Abundance", Recorded = sum(links_observed), Expected = sum(links_expected))
+) |>
+  mutate(`Expected ÷ recorded` = sprintf("%.2f", Expected / Recorded),
+         Expected = round(Expected)) |>
+  arrange(Status, Model)
+```
+
+The same four example networks under the abundance model (compare with
+section 5):
+
+```{r abund-matrices, fig.width = 10, fig.height = 13}
+plot_matrix_ab <- function(sy) {
+  d <- ab_pairs |> filter(site_year == sy)
+  plant_ord <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |> pull(plant)
+  pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(-k) |> pull(pollinator)
+  nw <- ab_networks |> filter(site_year == sy)
+  d |>
+    mutate(plant = factor(plant, levels = plant_ord),
+           pollinator = factor(pollinator, levels = pol_ord)) |>
+    ggplot(aes(pollinator, plant)) +
+    geom_tile(aes(fill = prob), colour = "white", linewidth = 0.4) +
+    geom_point(data = ~ filter(.x, n_detected > 0), aes(size = n_detected),
+               colour = ink, stroke = 0) +
+    scale_fill_gradientn(colours = ramp_blue, limits = c(0, 1), name = "P(real interaction)") +
+    scale_size_area(max_size = 2.6, limits = c(0, 6), breaks = 1:5, name = "Dates recorded") +
+    labs(x = NULL, y = NULL,
+         title = sprintf("%s (%s, %d dates)", sy, nw$status, nw$n_dates),
+         subtitle = sprintf("%d recorded links, %.1f expected", nw$links_observed,
+                            nw$links_expected)) +
+    theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 6.5),
+          axis.text.y = element_text(size = 7), panel.grid = element_blank(),
+          legend.position = "right", legend.title = element_text(size = 9))
+}
+(plot_matrix_ab(examples[1]) + plot_matrix_ab(examples[3])) /
+  (plot_matrix_ab(examples[4]) + plot_matrix_ab(examples[2])) +
+  plot_layout(guides = "collect", heights = c(1, 1.4))
+```
+
+```{r abund-convergence}
+tibble(`Pairs differing by > 0.2 between chains` =
+         sprintf("%.1f%%", 100 * mean(ab_pairs$prob_chain_range > 0.2)),
+       `Chain SD of network totals (median)` =
+         sprintf("%.2f links", median(ab_networks$links_expected_chain_sd)))
+```
+
+### Where the inferred links come from
+
+For each unrecorded pair, the abundance model gives the chance that the
+interaction, if real, would have been recorded at least once on the dates
+sampled. If the data were driving the inference, unrecorded pairs that
+should have been seen would get low link probabilities.
+
+```{r abund-source, fig.height = 3.6}
+b_med <- c(median(ab_theta$b0), median(ab_theta$b1), median(ab_theta$b2))
+p_any <- ab_dd |>
+  mutate(d = 1 - exp(-exp(b_med[1] + b_med[2] * za + b_med[3] * zb))) |>
+  group_by(dyad) |> summarise(p_any = 1 - prod(1 - d), .groups = "drop")
+src <- ab_pairs |> filter(n_detected == 0) |> left_join(p_any, by = "dyad") |>
+  mutate(bin = cut(p_any, c(0, 0.05, 0.1, 0.2, 0.4, 1), include.lowest = TRUE,
+                   labels = c("< 5%", "5–10%", "10–20%", "20–40%", "> 40%")))
+src_tab <- src |> group_by(bin) |>
+  summarise(pairs = n(), mean_prob = mean(prob), links = sum(prob), .groups = "drop")
+ggplot(src_tab, aes(bin, mean_prob)) +
+  geom_col(width = 0.6, fill = "#338ced") +
+  geom_text(aes(label = sprintf("%d pairs", pairs)), vjust = -0.5, size = 3, colour = ink_2) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1.05)) +
+  labs(x = "P(recorded at least once | real interaction) for the dates sampled",
+       y = "Mean P(real interaction)",
+       title = "Unrecorded pairs: link probability vs how detectable they were")
+```
+
+Unrecorded pairs get high link probabilities across the board, and even pairs
+that should probably have been recorded (more than 40% chance) get
+`r sprintf("%.2f", src_tab$mean_prob[5])` on average. The data cannot be what
+drives this: the block model has settled on high group-level link densities,
+and that prior outweighs moderate evidence against a link.
+
+### What this shows
+
+- **Detection does depend on activity, strongly.** Both elasticities are
+  clearly positive (b<sub>1</sub> ≈ `r sprintf("%.2f", b_med[2])`,
+  b<sub>2</sub> ≈ `r sprintf("%.2f", b_med[3])`: doubling a bee's activity
+  multiplies its recording rate by about
+  `r sprintf("%.2f", 2^b_med[2])`). The model reproduces the steep rise of
+  repeat records with activity, which the Beta model cannot, and fits the
+  overall distribution better at 4–5 dates. The detection part of the model is
+  a clear improvement.
+- **The density of the latent networks is not credible.** The abundance model
+  infers `r format(round(sum(ab_networks$links_expected)), big.mark = ",")`
+  links, `r sprintf("%.1f", sum(ab_networks$links_expected) / sum(ab_networks$links_observed))`×
+  the recorded ones and a connectance of
+  `r sprintf("%.0f%%", 100 * sum(ab_networks$links_expected) / sum(ab_networks$n_pairs))`
+  among the recorded species (Barger.2013: `r round(ab_networks$links_expected[ab_networks$site_year == "Barger.2013"])`
+  of `r ab_networks$n_pairs[ab_networks$site_year == "Barger.2013"]` pairs).
+  Unlike the Beta model, the gap grows with sampling effort, because
+  well-sampled site-years include more rare species whose links are nearly
+  undetectable.
+- **Why:** the recorded pairs pin down how detection *varies* between pairs,
+  but not how many real links go entirely unrecorded. That trade-off
+  (lower detection, denser network) is resolved by the block-model prior,
+  which does not penalise dense latent networks. The pooled Beta model has the
+  same weakness, less visibly.
+- **Phenology is handled the wrong way round.** A pair whose activity periods
+  never overlap has near-zero detection, so the model treats it as
+  "impossible to see" and gives it the prior link probability (the highest
+  bar above). Ecologically, no overlap means the interaction cannot happen.
+
+Until the density problem is fixed, the inferred *link counts* and
+connectances of both models should not be used. What is more robust is the
+detection model itself, and the relative ranking of unrecorded pairs within
+a network.
+
+### Possible fixes (not yet tried)
+
+1. **Make co-occurrence a requirement:** only allow a latent link where the
+   two species' activity overlaps (or weight the prior link probability by
+   the overlap), instead of letting low overlap mean low detectability.
+2. **A prior on density:** penalise the number of latent links, for example
+   with the Poisson edge-count prior that rgraphtool already implements for
+   description lengths but does not use while sampling.
+3. **Borrow from the metaweb:** a pair never recorded together across all
+   129 networks, despite both species being common, is likely a forbidden
+   link; a pair recorded at other sites is a likely one. Sharing one latent
+   network per site across years would do some of this.
+4. **Floral surveys:** plant visitation is a circular stand-in for floral
+   abundance; real bloom counts per species would remove that.
+
+## 10. Reproducing the abundance model
+
+```
+Rscript R/abundance.R                # activity models -> data/abundance/
+for k in 1 2 3 4; do Rscript R/reconstruct_abundance.R chain $k & done; wait
+Rscript R/reconstruct_abundance.R combine
+Rscript -e 'rmarkdown::render("reports/latent_networks.Rmd")'
+```
+
+Requires rgraphtool ≥ 0.7.2 (`llr_block_state()`, branch `llr-state`).
