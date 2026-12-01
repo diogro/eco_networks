@@ -22,6 +22,9 @@
 #
 # Output (data/abundance/): bee_activity.csv, plant_activity.csv (one row per
 #   species x site-year x date of the pool), fits.rds (model summaries).
+# With ECO_HOLDOUT=1 the held-out dates (R/holdout.R) are left out of the fit
+#   and of the species pools, but their activity is still predicted (held_out
+#   column), into data/abundance_holdout/.
 # Usage: Rscript R/abundance.R
 
 suppressPackageStartupMessages({
@@ -29,7 +32,9 @@ suppressPackageStartupMessages({
   library(lme4)
 })
 
-load("data/spec.Rdata")
+source("R/holdout.R")
+load("data/spec.Rdata")              # spec: all dates, for prediction
+spec_fit <- load_spec()              # without held-out dates if ECO_HOLDOUT=1
 
 dates <- spec |>
   distinct(site_year = SiteYear, site = Site, Date, doy = JulianDate) |>
@@ -37,7 +42,7 @@ dates <- spec |>
 
 # counts per species x site-year x date over the site pool, zeros included
 pool_counts <- function(sp_col) {
-  rec <- spec |>
+  rec <- spec_fit |>
     transmute(site_year = SiteYear, site = Site, Date, species = .data[[sp_col]]) |>
     count(site_year, site, Date, species, name = "count")
   pool <- rec |> distinct(site, species)
@@ -49,7 +54,9 @@ pool_counts <- function(sp_col) {
            site_year = factor(site_year),
            sp_site = factor(paste(species, site)),
            sp_site_year = factor(paste(species, site_year)),
-           doy_s = (doy - 160) / 30)
+           doy_s = (doy - 160) / 30,
+           held_out = !paste(site_year, Date) %in% paste(spec_fit$SiteYear, spec_fit$Date),
+           count = if_else(held_out, NA_integer_, count))
 }
 
 fit_activity <- function(d) {
@@ -67,7 +74,8 @@ predict_activity <- function(fit, d) {
   s2_obs <- as.numeric(VarCorr(fit)$obs)
   eta <- predict(fit, newdata = d, type = "link",
                  re.form = ~ (1 + doy_s + doy_s2 | species) + (1 | site_year) +
-                   (1 | sp_site) + (1 | sp_site_year))
+                   (1 | sp_site) + (1 | sp_site_year),
+                 allow.new.levels = TRUE)
   exp(eta + s2_obs / 2)
 }
 
@@ -83,17 +91,17 @@ summarise_fit <- function(fit, d) {
 }
 
 if (sys.nframe() == 0L) {
-  out_dir <- "data/abundance"
+  out_dir <- out_path("data/abundance")
   dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
   fits <- list()
   for (what in c("bee", "plant")) {
     t0 <- Sys.time()
     d <- pool_counts(if (what == "bee") "GenusSpecies" else "PlantGenusSpecies")
-    fit <- fit_activity(d)
+    fit <- fit_activity(d[!d$held_out, ])
     d$activity <- predict_activity(fit, d)
-    write.csv(select(d, site_year, site, Date, doy, species, count, activity),
+    write.csv(select(d, site_year, site, Date, doy, species, count, activity, held_out),
               file.path(out_dir, sprintf("%s_activity.csv", what)), row.names = FALSE)
-    fits[[what]] <- summarise_fit(fit, d)
+    fits[[what]] <- summarise_fit(fit, d[!d$held_out, ])
     tot <- fits[[what]]$totals
     cat(sprintf("%s: %d rows, %d species, site-year totals: cor(log1p obs, log1p fitted) = %.3f (%.1f min)\n",
                 what, nrow(d), nlevels(d$species),

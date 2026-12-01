@@ -13,3 +13,5 @@ data/reconstruction_pooled/
 data/abundance/
 data/reconstruction_abundance/
 data/reconstruction_metaweb/
+data/*_holdout/
+data/holdout_check/

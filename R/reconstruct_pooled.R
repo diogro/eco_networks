@@ -27,6 +27,8 @@
 #   Rscript R/reconstruct_pooled.R combine     # pool chains, write results
 # Output (data/reconstruction_pooled/): chain_<k>.rds, pairs.csv,
 #   networks.csv, hyper.csv (alpha, beta trace of every chain)
+# ECO_HOLDOUT=1: without the held-out dates (R/holdout.R), into
+#   data/reconstruction_pooled_holdout/. ECO_WORKERS: fork workers (100).
 
 suppressPackageStartupMessages({
   library(dplyr)
@@ -46,9 +48,9 @@ pooled <- list(
   h_steps = 50L,          # (alpha, beta) Metropolis steps per iteration
   h_sd = 0.1,             # proposal sd on logit(mean) and log(concentration)
   nchains = 4L,
-  workers = 100L,
+  workers = as.integer(Sys.getenv("ECO_WORKERS", "100")),
   seed = 20261201L,
-  out_dir = "data/reconstruction_pooled"
+  out_dir = out_path("data/reconstruction_pooled")
 )
 
 # ---------------------------------------------------------------------------

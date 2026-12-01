@@ -23,6 +23,8 @@
 #   Rscript R/reconstruct_abundance.R combine
 # Output (data/reconstruction_abundance/): chain_<k>.rds, pairs.csv,
 #   networks.csv, theta.csv, dyad_dates.rds
+# ECO_HOLDOUT=1: without the held-out dates (R/holdout.R), into
+#   data/reconstruction_abundance_holdout/. ECO_WORKERS: fork workers (100).
 
 suppressPackageStartupMessages({
   library(dplyr)
@@ -43,18 +45,18 @@ abund <- list(
   h_steps = 5L,           # rounds over (b0, b1, b2) per iteration
   init_sd = c(0.02, 0.02, 0.02),
   nchains = 4L,
-  workers = 100L,
+  workers = as.integer(Sys.getenv("ECO_WORKERS", "100")),
   seed = 20261202L,
-  out_dir = "data/reconstruction_abundance"
+  out_dir = out_path("data/reconstruction_abundance")
 )
 
 # ---------------------------------------------------------------------------
 # Dyad x date table for all networks
 
 build_dyad_dates <- function() {
-  load("data/spec.Rdata")
-  bee <- read.csv("data/abundance/bee_activity.csv")
-  plant <- read.csv("data/abundance/plant_activity.csv")
+  spec <- load_spec()   # R/holdout.R, via R/read_networks.R
+  bee <- read.csv(file.path(out_path("data/abundance"), "bee_activity.csv"))
+  plant <- read.csv(file.path(out_path("data/abundance"), "plant_activity.csv"))
   dates <- spec |> distinct(site_year = SiteYear, Date)
   detected <- spec |>
     distinct(site_year = SiteYear, plant = PlantGenusSpecies, pollinator = GenusSpecies, Date) |>

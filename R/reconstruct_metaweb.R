@@ -36,6 +36,8 @@
 #   Rscript R/reconstruct_metaweb.R combine
 # Output (data/reconstruction_metaweb/): chain_<k>.rds, pairs.csv,
 #   networks.csv, metaweb.csv, params.csv
+# ECO_HOLDOUT=1: without the held-out dates (R/holdout.R), into
+#   data/reconstruction_metaweb_holdout/.
 
 suppressPackageStartupMessages({
   library(dplyr)
@@ -56,7 +58,7 @@ mweb <- list(
   init_sd = c(b0 = 0.02, b1 = 0.02, b2 = 0.02, r1 = 0.05, u = 0.2, log_sigma = 0.1),
   nchains = 4L,
   seed = 20261203L,
-  out_dir = "data/reconstruction_metaweb"
+  out_dir = out_path("data/reconstruction_metaweb")
 )
 
 logaddexp <- function(a, b) pmax(a, b) + log1p(exp(-abs(a - b)))

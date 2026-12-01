@@ -25,6 +25,9 @@
 # so mean_visits is a mean for some networks and a total for others. Prefer
 # visits / n_detected / n_dates.
 #
+# With ECO_HOLDOUT=1 the networks are built without the held-out dates
+# (R/holdout.R) and the check against the published topology is skipped.
+#
 # Usage: source("R/read_networks.R") gives `nets_rgt` (named list of graphs)
 # and `net_meta` (one row per site-year). Run as a script to also write
 # data/gt/<Site.Year>.gt.gz and data/gt/net_meta.csv.
@@ -37,7 +40,8 @@ suppressPackageStartupMessages({
 status_labels <- c(maturing = "assembling", mature = "mature",
                    control = "unrestored")
 
-load("data/spec.Rdata")   # spec
+source("R/holdout.R")
+spec <- load_spec()   # without the held-out dates if ECO_HOLDOUT=1
 load("data/all_networks_years_2020.Rdata")   # nets (published weights)
 published_nets <- nets
 rm(nets)
@@ -98,7 +102,7 @@ net_meta <- net_meta |>
 stopifnot(
   setequal(names(nets_rgt), names(published_nets)),
   all(vapply(nets_rgt, is_bipartite, TRUE)),
-  all(mapply(function(g, m) {
+  holdout_on() || all(mapply(function(g, m) {
     inc <- as_incidence_matrix(g)
     identical(dim(inc), dim(m)) && all((inc > 0) == (m[rownames(inc), colnames(inc)] > 0))
   }, nets_rgt, published_nets[names(nets_rgt)])),

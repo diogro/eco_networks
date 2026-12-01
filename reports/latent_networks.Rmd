@@ -1205,9 +1205,11 @@ tibble(`Local pairs differing by > 0.2 between chains` =
     *more* repeat records than observed, which points to even lower or more
     uneven detection, not fewer links.
 - **Density is only weakly identified.** Detection level (*b*<sub>0</sub>)
-  and network density trade off along a ridge. This model settled lower on
-  detection (−3.18 vs about −2.3 in section 9) and higher on realisation.
-  Separating the two needs independent information on detection: floral
+  and network density trade off: lower detection allows more unrecorded
+  links. This model sits at slightly higher detection than section 9
+  (*b*<sub>0</sub> = −3.18 vs −3.38) and correspondingly fewer links, but
+  nothing in the model pins the level down independently. Separating the
+  two needs independent information on detection: floral
   abundance per species and date (the public hedgerow data only have site
   diversity), or an informative prior on density.
 - **Convergence:** totals and parameters agree between chains (R-hat ≤ 1.03
@@ -1225,3 +1227,209 @@ Rscript -e 'rmarkdown::render("reports/latent_networks.Rmd")'
 ```
 
 Needs the outputs of section 10 (`data/abundance/`) and rgraphtool ≥ 0.7.2.
+
+## 13. Sampling effort and the gap
+
+Under the pooled Beta model, the gap between inferred and recorded links
+narrowed with the number of sampling dates (section 5), a useful check that
+more data resolve more pairs. Under the abundance-driven models the gap
+*widens* with dates (sections 9 and 11). Dates are the wrong measure of
+effort once detection depends on abundance:
+
+- more dates mostly add rare species: networks with 5 dates have about 105
+  pairs per network involving a species collected once, those with 3 dates
+  about 61; and those pairs carry the largest gap;
+- a species collected once in 5 dates is rarer than one collected once in 3,
+  so its per-date detection is lower, and the extra dates are offset; the
+  total chance of recording its links is set by that single specimen, not by
+  the dates. The Beta model gives every pair the same per-date detection, so
+  it credits every extra date as new evidence about every pair.
+
+With effort measured per pair, as the specimens collected of its rarer
+species, the gap closes towards 1 in all three models:
+
+```{r effort-calc}
+bee_n <- spec |> count(site_year = SiteYear, pollinator = GenusSpecies, name = "bee_n")
+plant_n <- spec |> count(site_year = SiteYear, plant = PlantGenusSpecies, name = "plant_n")
+eff_lab <- c("1", "2", "3–4", "5–8", "9–16", "> 16")
+effort <- bind_rows(
+  mutate(select(pairs, site_year, plant, pollinator, prob, n_detected), model = "Pooled Beta"),
+  mutate(select(ab_pairs, site_year, plant, pollinator, prob, n_detected), model = "Abundance"),
+  mutate(select(mw_pairs, site_year, plant, pollinator, prob, n_detected), model = "Metaweb")
+) |>
+  left_join(bee_n, by = c("site_year", "pollinator")) |>
+  left_join(plant_n, by = c("site_year", "plant")) |>
+  mutate(effort = cut(pmin(bee_n, plant_n), c(0, 1, 2, 4, 8, 16, Inf), labels = eff_lab),
+         model = factor(model, levels = c("Pooled Beta", "Abundance", "Metaweb"))) |>
+  group_by(model, effort) |>
+  summarise(pairs = n(), recorded = sum(n_detected > 0), expected = sum(prob),
+            ratio = expected / recorded, .groups = "drop")
+```
+
+```{r effort-table}
+effort |>
+  select(effort, model, pairs, recorded, ratio) |>
+  pivot_wider(names_from = model, values_from = ratio) |>
+  mutate(across(c(`Pooled Beta`, Abundance, Metaweb), ~ sprintf("%.2f", .x))) |>
+  rename(`Specimens of the rarer species` = effort, Pairs = pairs, `Recorded links` = recorded)
+```
+
+```{r effort-plot, fig.height = 3.8}
+ggplot(effort, aes(effort, ratio, colour = model, group = model)) +
+  geom_hline(yintercept = 1, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
+  scale_colour_manual(values = unname(pal_link)) +
+  labs(x = "Specimens collected of the pair's rarer species in the site-year",
+       y = "Expected ÷ recorded links",
+       title = "The gap closes as the species in a pair are better sampled")
+```
+
+The check still holds, but it now says something different from section 5:
+what is known about a species' links depends on how many of its individuals
+were caught, not on how many times the site was visited. Pairs involving a
+species collected once or twice (`r format(sum(effort$pairs[effort$model == "Metaweb" & effort$effort %in% c("1", "2")]), big.mark = ",")`
+of `r format(sum(effort$pairs[effort$model == "Metaweb"]), big.mark = ",")` pairs)
+are where the models disagree most, and where the inferred links are least
+constrained by data.
+
+## 14. Held-out sampling dates
+
+```{r holdout-setup, include = FALSE}
+source("R/holdout.R")
+```
+
+A direct test of the reconstructions: remove one sampling date, chosen at
+random, from each of the `r nrow(holdout_dates(spec))` site-years with four or more dates;
+refit every model (activity models included) on the remaining dates; and ask
+each model which pairs should be recorded on the removed date. For a pair,
+
+P(recorded on held-out date) = P(link | other dates) × P(detected on that date | link),
+
+with detection from each model's own posterior: the Beta posterior of the
+pair's missed rate for the pooled Beta model, and the activity predicted for
+that date (seasonal curves, without its counts) for the abundance and metaweb
+models. "Recorded only" is the observed network (recorded pairs are links,
+nothing else is) with the abundance model's detection. Pipeline:
+`R/holdout.R`, `ECO_HOLDOUT=1`, `R/holdout_check.R`.
+
+```{r holdout-data}
+source("R/holdout.R")
+ho_models <- c("Recorded only", "Pooled Beta", "Abundance", "Metaweb")
+ho_pal <- setNames(c("#8c8c8c", unname(pal_link)), ho_models)
+ho_sum <- read.csv("data/holdout_check/summary.csv") |>
+  mutate(model = factor(model, levels = ho_models))
+ho_pairs <- read.csv("data/holdout_check/pairs.csv") |>
+  mutate(model = factor(model, levels = ho_models))
+ho_counts <- as.integer(readLines("data/holdout_check/counts.txt"))
+ho_h <- holdout_dates(spec)
+spec_train <- spec |> anti_join(ho_h, by = c("SiteYear", "Date"))
+ho_eff <- ho_pairs |>
+  left_join(count(spec_train, site_year = SiteYear, pollinator = GenusSpecies, name = "bee_n"),
+            by = c("site_year", "pollinator")) |>
+  left_join(count(spec_train, site_year = SiteYear, plant = PlantGenusSpecies, name = "plant_n"),
+            by = c("site_year", "plant")) |>
+  mutate(effort = cut(pmin(bee_n, plant_n), c(0, 1, 2, 4, 8, Inf),
+                      labels = c("1", "2", "3–4", "5–8", "> 8")))
+```
+
+```{r holdout-table}
+ho_sum |>
+  mutate(pair_class = factor(pair_class, levels = c("All pairs", "Recorded before", "Not recorded before"))) |>
+  arrange(pair_class, model) |>
+  transmute(Pairs = pair_class, Model = model, n = pairs, `Recorded on held-out date` = recorded,
+            Predicted = sprintf("%.1f", predicted),
+            `Log score (per pair)` = sprintf("%.4f", log_score),
+            Brier = sprintf("%.4f", brier), AUC = sprintf("%.3f", auc))
+```
+
+```{r holdout-counts, fig.height = 3.8}
+ho_sum |>
+  filter(pair_class != "All pairs") |>
+  ggplot(aes(model, predicted, fill = model)) +
+  geom_col(width = 0.7) +
+  geom_hline(aes(yintercept = recorded), colour = ink, linetype = 2, linewidth = 0.5) +
+  facet_wrap(~pair_class, scales = "free_y") +
+  scale_fill_manual(values = ho_pal, guide = "none") +
+  labs(x = NULL, y = "Pairs recorded on the held-out date",
+       title = "Predicted (bars) and actual (dashed) records on the held-out dates") +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+```
+
+```{r holdout-calibration, fig.height = 4}
+ho_pairs |>
+  filter(pair_class == "Not recorded before", model != "Recorded only") |>
+  group_by(model) |>
+  mutate(bin = ntile(p_rec, 8)) |>
+  group_by(model, bin) |>
+  summarise(predicted = mean(p_rec), observed = mean(y), pairs = n(), .groups = "drop") |>
+  ggplot(aes(predicted, observed, colour = model)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
+  scale_colour_manual(values = ho_pal) +
+  labs(x = "Predicted P(recorded on held-out date), octile mean",
+       y = "Share recorded",
+       title = "New pairs: calibration",
+       subtitle = "Pairs not recorded on the other dates; octiles of each model's prediction")
+```
+
+```{r holdout-effort, fig.height = 4}
+ho_eff |>
+  filter(pair_class == "Not recorded before") |>
+  group_by(model, effort) |>
+  summarise(predicted = sum(p_rec), observed = sum(y), .groups = "drop") |>
+  ggplot(aes(effort, predicted / observed, colour = model, group = model)) +
+  geom_hline(yintercept = 1, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
+  scale_colour_manual(values = ho_pal) +
+  scale_y_log10() +
+  labs(x = "Specimens of the pair's rarer species on the other dates",
+       y = "Predicted ÷ actual new records (log scale)",
+       title = "New pairs by how well their species were sampled")
+```
+
+```{r holdout-repeat}
+ho_pairs |>
+  filter(model == "Abundance", n_detected > 0) |>
+  group_by(`Dates recorded before` = n_detected) |>
+  summarise(Pairs = n(), `Recorded on held-out date` = sum(y),
+            `Predicted` = sprintf("%.1f", sum(p_rec)), .groups = "drop")
+```
+
+### What this shows
+
+- **More than a third of the held-out records are out of reach of every model.**
+  `r ho_counts[3]` of the `r ho_counts[2]` pairs recorded on the held-out
+  dates involve a species not recorded on the other dates. The latent
+  networks are conditional on the species list, so none of the models can
+  predict them; species detection is as large a problem as link detection.
+- **The abundance-driven models know *which* unrecorded pairs will turn up.**
+  Among pairs not recorded before, their predictions rank the new records
+  well (AUC `r sprintf("%.2f", ho_sum$auc[ho_sum$model == "Abundance" & ho_sum$pair_class == "Not recorded before"])`
+  abundance, `r sprintf("%.2f", ho_sum$auc[ho_sum$model == "Metaweb" & ho_sum$pair_class == "Not recorded before"])`
+  metaweb, against `r sprintf("%.2f", ho_sum$auc[ho_sum$model == "Pooled Beta" & ho_sum$pair_class == "Not recorded before"])`
+  for the pooled Beta), and their log scores are far better than the
+  observed network's. The inferred unrecorded links carry real information,
+  and most of it comes from activity.
+- **They predict about `r sprintf("%.1f", ho_sum$predicted[ho_sum$model == "Metaweb" & ho_sum$pair_class == "Not recorded before"] / ho_sum$recorded[ho_sum$model == "Metaweb" & ho_sum$pair_class == "Not recorded before"])`–`r sprintf("%.1f", ho_sum$predicted[ho_sum$model == "Pooled Beta" & ho_sum$pair_class == "Not recorded before"] / ho_sum$recorded[ho_sum$model == "Pooled Beta" & ho_sum$pair_class == "Not recorded before"])`× too many new records.**
+  All three models agree on the over-prediction, and it is largest for pairs
+  involving species collected once. The latent networks have too many links,
+  or links that are too strong.
+- **Detection is well calibrated for pairs seen repeatedly, not for pairs
+  seen once.** Pairs recorded on two or more of the other dates are
+  predicted almost exactly; pairs recorded once are over-predicted by about
+  30%. A pair seen once is typically a *weak* interaction, rarer than its
+  species' activities imply. The models give every link of a species pair
+  the same rate, with no room for preference.
+- **The detection level depends on effort.** Refitting without one date
+  raises *b*<sub>0</sub> from −3.38 to about −3.05 (abundance) and from
+  −3.18 to about −2.82 (metaweb). With a correctly specified detection model
+  it should not move.
+
+The missing piece is **heterogeneity in interaction rates between pairs**:
+log λ<sub>ijt</sub> = *b*<sub>0</sub> + *b*<sub>1</sub> *z*<sub>a</sub> +
+*b*<sub>2</sub> *z*<sub>b</sub> + ε<sub>ij</sub>, with ε<sub>ij</sub> a
+pair-level preference. With it, unrecorded latent links would be mostly weak
+links, and a binary "link or no link" becomes a less natural target than
+the interaction rate itself, a weighted latent network (rgraphtool's latent
+Poisson models are built for that). This is the next model to fit; this
+held-out check is the test it has to pass.
