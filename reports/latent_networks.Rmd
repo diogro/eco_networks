@@ -1,0 +1,470 @@
+---
+title: "Latent plant–pollinator networks"
+subtitle: "Reconstructing the Yolo hedgerow networks from repeated sampling dates"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+    df_print: kable
+    fig_width: 9
+    fig_height: 5
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      dev = "png", dpi = 110)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+```
+
+```{r packages}
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(patchwork)
+})
+
+# Palette: first three categorical slots (validated all-pairs for CVD) and a
+# single-hue blue ramp for probabilities.
+pal_status <- c(assembling = "#257de0", mature = "#f47230", unrestored = "#00b894")
+pal_link <- c(observed = "#257de0", inferred = "#f47230", reference = "#00b894")
+ramp_blue <- c("#f4f8fd", "#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e")
+ink <- "#191919"; ink_2 <- "#666666"; grid_col <- "#e6e6e6"
+
+theme_report <- function(base_size = 11) {
+  theme_minimal(base_size = base_size) +
+    theme(panel.grid.minor = element_blank(),
+          panel.grid.major = element_line(colour = grid_col, linewidth = 0.3),
+          axis.text = element_text(colour = ink_2),
+          axis.title = element_text(colour = ink_2),
+          plot.title = element_text(colour = ink, face = "bold"),
+          plot.subtitle = element_text(colour = ink_2),
+          strip.text = element_text(colour = ink, face = "bold", hjust = 0),
+          legend.position = "top", legend.justification = "left",
+          legend.title = element_blank())
+}
+theme_set(theme_report())
+```
+
+```{r data}
+load("data/spec.Rdata")
+res_dir <- "data/reconstruction_pooled"
+pairs <- read.csv(file.path(res_dir, "pairs.csv"))
+networks <- read.csv(file.path(res_dir, "networks.csv"))
+hyper <- read.csv(file.path(res_dir, "hyper.csv")) |> filter(kept)
+
+networks <- networks |>
+  mutate(status = factor(status, levels = names(pal_status)),
+         ratio = links_expected / links_observed,
+         connectance_obs = links_observed / n_pairs,
+         connectance_inf = links_expected / n_pairs)
+```
+
+## Summary
+
+We treat each of the `r nrow(networks)` site-year networks of the hedgerow
+study (Palumbo Gaiarsa et al. 2025, *Ecology*) as a noisy measurement of a
+latent plant–pollinator network, using the repeated sampling dates within a
+year as replicate measurements. The detection model is learned jointly from
+all networks.
+
+- **Detection is low.** A real interaction is recorded on a given sampling
+  date with probability around `r sprintf("%.2f", 1 - median(hyper$alpha / (hyper$alpha + hyper$beta)))`
+  on average, and this varies moderately between pairs.
+- **The latent networks are about `r sprintf("%.1f", sum(networks$links_expected) / sum(networks$links_observed))`×
+  denser than the observed ones**: `r format(round(sum(networks$links_expected)), big.mark = ",")`
+  expected links against `r format(sum(networks$links_observed), big.mark = ",")` recorded.
+  The gap shrinks with sampling effort.
+- **The detection model fits the part of the data that can test it**, the
+  number of dates on which recorded pairs were seen (section 4).
+- **Caveats:** detection probably depends on species abundance, which the
+  model does not use; pair-level probabilities are less well converged than
+  network totals (section 6).
+
+## 1. Data
+
+```{r data-summary}
+networks |>
+  group_by(Status = status) |>
+  summarise(Sites = n_distinct(site), Networks = n(),
+            `Sampling dates (median)` = median(n_dates),
+            `Plants (median)` = median(n_plants),
+            `Pollinators (median)` = median(n_pollinators),
+            `Recorded links` = sum(links_observed))
+```
+
+Each network is one site in one year, built from the specimen table: a
+bee netted on a flower is one record of that plant–pollinator pair. Sites
+were sampled on 1 to 6 dates per year (most often 3). For every pair we
+count on how many dates it was recorded (`x`) out of the `n` dates the site
+was sampled. Species not recorded at a site in a year are outside that
+network.
+
+```{r effort, fig.height = 3.2}
+networks |>
+  count(n_dates, status) |>
+  ggplot(aes(factor(n_dates), n, fill = status)) +
+  geom_col(width = 0.7, colour = "white", linewidth = 0.5) +
+  scale_fill_manual(values = pal_status) +
+  labs(x = "Sampling dates in the year", y = "Networks",
+       title = "Sampling effort per site-year")
+```
+
+## 2. Model
+
+For each network and each plant × pollinator pair *ij*:
+
+- the pair either interacts in the latent network or not;
+- if it interacts, it is **missed** on each sampling date with probability
+  *p<sub>ij</sub>*, so it is recorded on *x* of *n* dates with probability
+  Binomial(*x*; *n*, 1 − *p<sub>ij</sub>*);
+- if it does not interact, it is recorded with a fixed, tiny probability
+  *q* = 10<sup>−4</sup> per date (netted specimens are direct records);
+- *p<sub>ij</sub>* ~ Beta(α, β) independently per pair and is integrated out;
+  **α and β are shared by all 129 networks** and learned from all of them,
+  with prior p(α, β) ∝ (α + β)<sup>−5/2</sup>;
+- each latent network has its own nested bipartite stochastic block model
+  prior: plants and pollinators sit in separate groups, and links between
+  groups follow group-level rates. This is what lets the model decide which
+  unrecorded pairs are likely real.
+
+The latent networks are sampled with the bipartite `MeasuredBlockState` of
+[rgraphtool](https://github.com/diogro/rgraphtool) (≥ 0.7.1; Peixoto 2018,
+*Phys. Rev. X* 8:041011), alternating with Metropolis updates of (α, β) given
+the latent links of all networks. Four chains of 30,000 iterations were run;
+the last 10,000 are kept (`R/reconstruct_pooled.R`).
+
+Two simpler versions were tried first and rejected:
+
+- **one missed-link rate shared by all pairs** in a network: networks where
+  most links were seen once fill in almost completely (Barger.2013: 50
+  recorded links, ~250 inferred);
+- **per-pair rates with a fixed uniform Beta(1, 1)**: fails the check in
+  section 4 (it predicts that recorded pairs are equally likely to be seen
+  on 1, 2 or 3 dates; in the data 79% are seen once).
+
+## 3. Detection rates
+
+```{r hyper-traces, fig.height = 4.2}
+h <- hyper |>
+  mutate(missed = alpha / (alpha + beta), concentration = alpha + beta,
+         chain = factor(chain))
+th <- h |> filter(iter %% 20 == 0)
+
+p_trace <- th |>
+  select(iter, chain, `Mean missed rate per date` = missed,
+         `Concentration (α + β)` = concentration) |>
+  pivot_longer(-c(iter, chain)) |>
+  ggplot(aes(iter, value, colour = chain)) +
+  geom_line(linewidth = 0.3, alpha = 0.8) +
+  facet_wrap(~name, scales = "free_y", ncol = 1) +
+  scale_colour_manual(values = c("#257de0", "#f47230", "#00b894", "#f2a600"),
+                      labels = paste("chain", 1:4)) +
+  labs(x = "Iteration (kept part)", y = NULL,
+       title = "Posterior of the detection hyperparameters",
+       subtitle = "Four chains, every 20th kept iteration")
+
+# implied distribution of the per-date detection probability d = 1 - p ~ Beta(beta, alpha)
+dgrid <- seq(0.001, 0.999, length.out = 300)
+draws <- h |> slice_sample(n = 400)
+dens <- lapply(seq_len(nrow(draws)), function(i) dbeta(dgrid, draws$beta[i], draws$alpha[i]))
+dens <- do.call(cbind, dens)
+dd <- tibble(d = dgrid, med = apply(dens, 1, median),
+             lo = apply(dens, 1, quantile, 0.025), hi = apply(dens, 1, quantile, 0.975))
+p_dens <- ggplot(dd, aes(d)) +
+  geom_ribbon(aes(ymin = lo, ymax = hi), fill = "#84b9f3", alpha = 0.6) +
+  geom_line(aes(y = med), colour = "#1b64be", linewidth = 0.8) +
+  coord_cartesian(xlim = c(0, 0.6)) +
+  labs(x = "Probability a real interaction is recorded on one date", y = "Density",
+       title = "Implied spread of detection between pairs",
+       subtitle = "Posterior median and 95% band")
+
+p_trace + p_dens + plot_layout(widths = c(1.2, 1))
+```
+
+```{r hyper-table}
+h |>
+  summarise(across(c(alpha, beta, missed, concentration, latent_links),
+                   list(median = median,
+                        lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975)))) |>
+  pivot_longer(everything(), names_to = c("Quantity", ".value"),
+               names_pattern = "(.*)_(median|lo|hi)") |>
+  mutate(Quantity = recode(Quantity, alpha = "α", beta = "β",
+                           missed = "Mean missed rate per date",
+                           concentration = "Concentration α + β",
+                           latent_links = "Latent links, all networks"),
+         `95% interval` = sprintf("%.3g – %.3g", lo, hi)) |>
+  transmute(Quantity, Median = signif(median, 3), `95% interval`)
+```
+
+A real interaction is recorded on about one date in seven, and some pairs are
+much easier to record than others: at the posterior median of (α, β), the
+95% range of per-pair detection runs from about
+`r sprintf("%.2f to %.2f", qbeta(0.025, median(h$beta), median(h$alpha)), qbeta(0.975, median(h$beta), median(h$alpha)))`
+per date.
+
+## 4. Does the detection model fit?
+
+Among pairs that *were* recorded, the number of dates on which they were seen
+depends on the detection distribution but not on the unrecorded links, so it
+is a fair test of the detection model. Predictions below average over the
+posterior of (α, β).
+
+```{r ppc, fig.height = 3.8}
+pred_x <- function(n, a, b) {
+  x <- 1:n
+  px <- exp(lchoose(n, x) + lbeta(x + b, n - x + a) - lbeta(b, a))
+  px / sum(px)
+}
+ppc <- lapply(3:5, function(n) {
+  rec <- pairs |> filter(n_dates == n, n_detected > 0)
+  obs <- as.numeric(table(factor(rec$n_detected, levels = 1:n))) / nrow(rec)
+  pooled <- rowMeans(sapply(seq_len(nrow(draws)),
+                            function(i) pred_x(n, draws$alpha[i], draws$beta[i])))
+  tibble(n_dates = paste(n, "sampling dates"), x = 1:n,
+         `Recorded pairs` = obs, `Pooled model` = pooled,
+         `Uniform Beta(1, 1)` = pred_x(n, 1, 1), pairs = nrow(rec))
+}) |> bind_rows()
+
+ppc |>
+  pivot_longer(c(`Recorded pairs`, `Pooled model`, `Uniform Beta(1, 1)`)) |>
+  mutate(name = factor(name, levels = c("Recorded pairs", "Pooled model", "Uniform Beta(1, 1)"))) |>
+  ggplot(aes(factor(x), value, fill = name)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.75,
+           colour = "white", linewidth = 0.4) +
+  facet_wrap(~n_dates, scales = "free_x") +
+  scale_fill_manual(values = unname(pal_link)) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Dates on which the pair was recorded", y = "Share of recorded pairs",
+       title = "Recorded pairs: how many dates they were seen on")
+```
+
+The pooled model reproduces the strong skew towards single records; the
+uniform prior used in an earlier run does not. With 4–5 dates the data have
+both more single records and more pairs seen on most dates than the pooled
+Beta predicts, so detection varies between pairs more than a Beta can
+express, plausibly because it tracks species abundance.
+
+## 5. Observed vs inferred networks
+
+### All networks
+
+```{r links-scatter, fig.height = 4.6}
+p_sc <- ggplot(networks, aes(links_observed, links_expected, colour = status)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_point(size = 2.4, alpha = 0.85, stroke = 0) +
+  annotate("text", x = 50, y = 50, label = "observed = inferred",
+           colour = ink_2, size = 3, hjust = 1, vjust = -0.8) +
+  expand_limits(x = 0, y = 0) +
+  scale_colour_manual(values = pal_status) +
+  labs(x = "Recorded links", y = "Expected latent links",
+       title = "Links per network")
+
+p_ratio <- ggplot(networks, aes(factor(n_dates), ratio)) +
+  geom_boxplot(width = 0.5, outlier.shape = NA, colour = ink_2, fill = NA) +
+  geom_jitter(aes(colour = status), width = 0.12, size = 1.8, alpha = 0.8, stroke = 0) +
+  scale_colour_manual(values = pal_status, guide = "none") +
+  labs(x = "Sampling dates", y = "Expected ÷ recorded links",
+       title = "More sampling, smaller gap")
+
+p_sc + p_ratio + plot_layout(widths = c(1.3, 1))
+```
+
+```{r connectance-table}
+networks |>
+  group_by(Status = status) |>
+  summarise(Networks = n(),
+            `Recorded connectance` = sprintf("%.2f", median(connectance_obs)),
+            `Inferred connectance` = sprintf("%.2f", median(connectance_inf)),
+            `Expected ÷ recorded` = sprintf("%.2f", median(ratio)))
+```
+
+Connectance is links divided by plant × pollinator pairs among the species
+recorded in that network (medians).
+
+### Four example networks
+
+```{r pick-examples}
+pick_typical <- function(st) {
+  cand <- networks |> filter(status == st, n_dates == 4)
+  cand$site_year[which.min(abs(cand$links_observed - median(networks$links_observed)))]
+}
+examples <- c("Barger.2007", "Barger.2013", pick_typical("mature"), pick_typical("unrestored"))
+networks |>
+  filter(site_year %in% examples) |>
+  arrange(match(site_year, examples)) |>
+  transmute(Network = site_year, Status = status, `Sampling dates` = n_dates,
+            Plants = n_plants, Pollinators = n_pollinators,
+            `Recorded links` = links_observed,
+            `Expected links` = round(links_expected, 1))
+```
+
+In the matrices below each cell is a plant × pollinator pair, shaded by its
+posterior probability of being a real interaction. Dots mark recorded pairs,
+sized by the number of dates they were seen on. Rows and columns are ordered
+by inferred degree.
+
+```{r matrix-fn}
+plot_matrix <- function(sy) {
+  d <- pairs |> filter(site_year == sy)
+  plant_ord <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |> pull(plant)
+  pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(-k) |> pull(pollinator)
+  nw <- networks |> filter(site_year == sy)
+  d |>
+    mutate(plant = factor(plant, levels = plant_ord),
+           pollinator = factor(pollinator, levels = pol_ord)) |>
+    ggplot(aes(pollinator, plant)) +
+    geom_tile(aes(fill = prob), colour = "white", linewidth = 0.4) +
+    geom_point(data = ~ filter(.x, n_detected > 0), aes(size = n_detected),
+               colour = ink, stroke = 0) +
+    scale_fill_gradientn(colours = ramp_blue, limits = c(0, 1),
+                         name = "P(real interaction)") +
+    scale_size_area(max_size = 2.6, limits = c(0, 6), breaks = 1:5,
+                    name = "Dates recorded") +
+    labs(x = NULL, y = NULL,
+         title = sprintf("%s (%s, %d dates)", sy, nw$status, nw$n_dates),
+         subtitle = sprintf("%d recorded links, %.1f expected", nw$links_observed,
+                            nw$links_expected)) +
+    theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 6.5),
+          axis.text.y = element_text(size = 7),
+          panel.grid = element_blank(),
+          legend.position = "right", legend.title = element_text(size = 9))
+}
+```
+
+```{r matrices, fig.width = 10, fig.height = 13}
+(plot_matrix(examples[1]) + plot_matrix(examples[3])) /
+  (plot_matrix(examples[4]) + plot_matrix(examples[2])) +
+  plot_layout(guides = "collect", heights = c(1, 1.4))
+```
+
+The same networks drawn as bipartite graphs: plants on the left, pollinators
+on the right. On the left of each pair only the recorded links; on the right
+the inferred network, every pair with posterior probability above 0.5, with
+links that were never recorded in orange.
+
+```{r bipartite-fn}
+plot_bipartite_pair <- function(sy, threshold = 0.5) {
+  d <- pairs |> filter(site_year == sy)
+  # order species by inferred degree, then spread them over [0, 1]
+  pl <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |>
+    mutate(y = seq(0, 1, length.out = n()))
+  po <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(k) |>
+    mutate(y = seq(0, 1, length.out = n()))
+  e <- d |>
+    left_join(select(pl, plant, y_plant = y), by = "plant") |>
+    left_join(select(po, pollinator, y_pol = y), by = "pollinator") |>
+    mutate(kind = ifelse(n_detected > 0, "observed", "inferred"))
+  nodes <- bind_rows(tibble(x = 0, y = pl$y, label = pl$plant, hjust = 1),
+                     tibble(x = 1, y = po$y, label = po$pollinator, hjust = 0))
+  panel <- function(edges, title, legend = TRUE) {
+    ggplot() +
+      geom_segment(data = edges, aes(x = 0, xend = 1, y = y_plant, yend = y_pol,
+                                     colour = kind, alpha = prob),
+                   linewidth = 0.45) +
+      geom_point(data = nodes, aes(x, y), size = 1.6, colour = ink) +
+      geom_text(data = nodes, aes(x + ifelse(x == 0, -0.03, 0.03), y, label = label,
+                                  hjust = hjust), size = 2.2, colour = ink_2) +
+      scale_colour_manual(values = pal_link[c("observed", "inferred")],
+                          limits = c("observed", "inferred"), drop = FALSE,
+                          guide = if (legend) "legend" else "none",
+                          labels = c(observed = "recorded link",
+                                     inferred = "inferred, never recorded")) +
+      scale_alpha_continuous(range = c(0.35, 1), limits = c(0.5, 1), guide = "none") +
+      scale_x_continuous(limits = c(-0.75, 2.05)) +
+      labs(title = title) +
+      theme_void(base_size = 10) +
+      theme(plot.title = element_text(colour = ink, face = "bold", size = 10),
+            legend.position = "bottom", legend.title = element_blank())
+  }
+  nw <- networks |> filter(site_year == sy)
+  panel(filter(e, n_detected > 0) |> mutate(prob = 1),
+        sprintf("%s: recorded (%d links)", sy, nw$links_observed), legend = FALSE) +
+    panel(filter(e, prob > threshold),
+          sprintf("%s: inferred, P > %.1f (%d links)", sy, threshold,
+                  sum(e$prob > threshold)))
+}
+```
+
+```{r bipartite-1, fig.width = 10, fig.height = 5.2}
+plot_bipartite_pair(examples[1]) + plot_layout(guides = "collect") &
+  theme(legend.position = "bottom")
+```
+
+```{r bipartite-3, fig.width = 10, fig.height = 5.2}
+plot_bipartite_pair(examples[3]) + plot_layout(guides = "collect") &
+  theme(legend.position = "bottom")
+```
+
+```{r bipartite-2, fig.width = 10, fig.height = 7.5}
+plot_bipartite_pair(examples[2]) + plot_layout(guides = "collect") &
+  theme(legend.position = "bottom")
+```
+
+The inferred links are not spread at random: they concentrate among species
+whose groups already interact in the recorded data. That is the block model
+at work. A generalist bee recorded on most of a group of plants is likely to
+also visit the group's remaining plants, even if it was never netted there.
+
+## 6. Convergence
+
+```{r convergence}
+rhat <- function(x, chain) {
+  n <- length(x) / length(unique(chain))
+  m <- tapply(x, chain, mean); v <- tapply(x, chain, var)
+  W <- mean(v); B <- n * var(m)
+  sqrt(((n - 1) / n * W + B / n) / W)
+}
+tibble(Quantity = c("Mean missed rate", "Concentration α + β", "Total latent links"),
+       `R-hat` = c(rhat(h$missed, h$chain), rhat(h$concentration, h$chain),
+                   rhat(h$latent_links, h$chain))) |>
+  mutate(`R-hat` = sprintf("%.3f", `R-hat`))
+```
+
+```{r pair-convergence, fig.height = 3.2}
+ggplot(pairs, aes(prob_chain_range)) +
+  geom_histogram(binwidth = 0.025, boundary = 0, fill = "#338ced", colour = "white",
+                 linewidth = 0.3) +
+  geom_vline(xintercept = 0.2, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  labs(x = "Range of a pair's link probability across the four chains",
+       y = "Pairs", title = "Pair-level agreement between chains",
+       subtitle = sprintf("%.0f%% of pairs differ by more than 0.2",
+                          100 * mean(pairs$prob_chain_range > 0.2)))
+```
+
+The detection hyperparameters and network totals agree well across chains.
+Individual pair probabilities mix more slowly: they are fine for network-level
+summaries and for the clear cases (near 0 or 1), but intermediate
+probabilities of single pairs should not be over-read yet.
+
+## 7. Caveats and next steps
+
+- **Abundance-dependent detection.** The detection check shows more
+  heterogeneity than a Beta captures. Modelling *p<sub>ij</sub>* from the
+  abundances of the two species (or from visit counts) is the natural next
+  step and would also make individual pair probabilities better informed.
+- **Species pool.** Only species recorded in a network are in it; a species
+  present but never netted at a site in a year cannot gain links.
+- **Single-date networks.** One network (CLBL.2008) was sampled once; its
+  latent links rest almost entirely on the pooled detection rate and the
+  block model.
+- **Years since restoration.** In the specimen table Barger.2006 predates
+  planting but is coded `ypr = 0`, and two assembling sites (Johnston,
+  RLong) have no `ypr`. This matters for the assembly analyses, not for the
+  reconstruction.
+- **Next:** rerun the paper's comparisons (dissimilarity within sites and
+  between treatments over time) on the inferred networks, and see whether
+  the conclusions hold once sampling effort is accounted for.
+
+## Reproducing
+
+```
+Rscript R/read_networks.R            # site-year graphs -> data/gt/
+for k in 1 2 3 4; do Rscript R/reconstruct_pooled.R chain $k & done; wait
+Rscript R/reconstruct_pooled.R combine
+Rscript -e 'rmarkdown::render("reports/latent_networks.Rmd")'
+```
+
+Requires rgraphtool ≥ 0.7.1.
