@@ -15,3 +15,4 @@ data/reconstruction_abundance/
 data/reconstruction_metaweb/
 data/*_holdout/
 data/holdout_check/
+data/reconstruction_metaweb_pair/

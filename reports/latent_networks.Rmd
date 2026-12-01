@@ -1317,9 +1317,9 @@ source("R/holdout.R")
 ho_models <- c("Recorded only", "Pooled Beta", "Abundance", "Metaweb")
 ho_pal <- setNames(c("#8c8c8c", unname(pal_link)), ho_models)
 ho_sum <- read.csv("data/holdout_check/summary.csv") |>
-  mutate(model = factor(model, levels = ho_models))
+  filter(model %in% ho_models) |> mutate(model = factor(model, levels = ho_models))
 ho_pairs <- read.csv("data/holdout_check/pairs.csv") |>
-  mutate(model = factor(model, levels = ho_models))
+  filter(model %in% ho_models) |> mutate(model = factor(model, levels = ho_models))
 ho_counts <- as.integer(readLines("data/holdout_check/counts.txt"))
 ho_h <- holdout_dates(spec)
 spec_train <- spec |> anti_join(ho_h, by = c("SiteYear", "Date"))
@@ -1420,10 +1420,11 @@ ho_pairs |>
   30%. A pair seen once is typically a *weak* interaction, rarer than its
   species' activities imply. The models give every link of a species pair
   the same rate, with no room for preference.
-- **The detection level depends on effort.** Refitting without one date
-  raises *b*<sub>0</sub> from −3.38 to about −3.05 (abundance) and from
-  −3.18 to about −2.82 (metaweb). With a correctly specified detection model
-  it should not move.
+- **The detection level barely moves with effort.** Refitting without one
+  date raises *b*<sub>0</sub> by about 0.33, but most of that is
+  centring: *b*<sub>0</sub> is defined at the mean log activity of the
+  dyad-dates, which changes when dates are removed. At a fixed activity the
+  log detection rate rises by 0.14 in both models (about 15%).
 
 The missing piece is **heterogeneity in interaction rates between pairs**:
 log λ<sub>ijt</sub> = *b*<sub>0</sub> + *b*<sub>1</sub> *z*<sub>a</sub> +
@@ -1433,3 +1434,204 @@ links, and a binary "link or no link" becomes a less natural target than
 the interaction rate itself, a weighted latent network (rgraphtool's latent
 Poisson models are built for that). This is the next model to fit; this
 held-out check is the test it has to pass.
+
+## 15. Pair interaction strengths
+
+Section 14 suggested that pairs differ in how often they interact beyond
+what their activities imply. This model (`R/reconstruct_metaweb_pair.R`) is
+the metaweb model of section 11 with a pair-level strength in the detection
+rate:
+
+log λ<sub>kijt</sub> = *b*<sub>0</sub> + *b*<sub>1</sub> *z*<sub>a</sub> +
+*b*<sub>2</sub> *z*<sub>b</sub> + τ η<sub>ij</sub>,
+
+with η<sub>ij</sub> shared by a species pair across all site-years. Its prior
+is a discrete standard normal on 15 Gauss–Hermite nodes, so η can be summed
+out exactly when the metaweb is sampled, then drawn with the local links.
+τ ~ half-N(0, 2²). Four chains of 20,000 iterations (10,000 kept), about
+45 min each. The same model was refitted on the held-out data of section 14
+and scored the same way, averaging over stored posterior states because
+detection now depends on each pair's sampled strength.
+
+```{r pair-results}
+pr_dir <- "data/reconstruction_metaweb_pair"
+pr_par <- read.csv(file.path(pr_dir, "params.csv")) |> filter(kept) |>
+  mutate(chain = factor(chain))
+pr_pairs <- read.csv(file.path(pr_dir, "pairs.csv"))
+pr_networks <- read.csv(file.path(pr_dir, "networks.csv")) |>
+  mutate(status = factor(status, levels = names(pal_status)))
+pr_cp <- read.csv(file.path(pr_dir, "metaweb.csv")) |> filter(n_networks > 0)
+pr_med <- sapply(select(pr_par, b0, b1, b2, tau, r1, mu, sigma), median)
+ho5_models <- c(ho_models, "Metaweb + pair")
+ho5_pal <- c(ho_pal, `Metaweb + pair` = "#f2a600")
+ho5_sum <- read.csv("data/holdout_check/summary.csv") |>
+  mutate(model = factor(model, levels = ho5_models))
+ho5_pairs <- read.csv("data/holdout_check/pairs.csv") |>
+  mutate(model = factor(model, levels = ho5_models))
+```
+
+### Parameters
+
+```{r pair-trace, fig.height = 7}
+pr_par |>
+  filter(iter %% 20 == 0) |>
+  select(iter, chain, `b0 (intercept)` = b0, `b1 (bee activity)` = b1,
+         `b2 (plant visitation)` = b2, `tau (pair strength SD)` = tau,
+         `r1 (co-occurrence)` = r1, `mu (mean density, logit)` = mu,
+         `sigma (density SD)` = sigma,
+         `Metaweb links, co-occurring pairs` = metaweb_links_cooccurring,
+         `Local links, all networks` = local_links) |>
+  pivot_longer(-c(iter, chain)) |>
+  ggplot(aes(iter, value, colour = chain)) +
+  geom_line(linewidth = 0.3, alpha = 0.8) +
+  facet_wrap(~name, scales = "free_y", ncol = 2) +
+  scale_colour_manual(values = c("#257de0", "#f47230", "#00b894", "#f2a600"),
+                      labels = paste("chain", 1:4)) +
+  labs(x = "Iteration (kept part)", y = NULL,
+       title = "Posterior of the pair-strength model",
+       subtitle = "Four chains, every 20th kept iteration")
+```
+
+```{r pair-table}
+pr_par |>
+  summarise(across(c(b0, b1, b2, tau, r1, mu, sigma, metaweb_links_cooccurring, local_links),
+                   list(med = median, lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975),
+                        rhat = ~ ab_rhat(.x, chain)))) |>
+  pivot_longer(everything(), names_to = c("Parameter", ".value"),
+               names_pattern = "(.*)_(med|lo|hi|rhat)") |>
+  transmute(Parameter = recode(Parameter, b0 = "b0 (intercept)", b1 = "b1 (bee activity)",
+                               b2 = "b2 (plant visitation)", tau = "tau (SD of pair strength, log scale)",
+                               r1 = "r1 (co-occurrence)", mu = "mu (mean local density, logit)",
+                               sigma = "sigma (SD of local density)",
+                               metaweb_links_cooccurring = "Metaweb links among co-occurring pairs",
+                               local_links = "Local links, all networks"),
+            Median = signif(med, 3), `95% interval` = sprintf("%.3g – %.3g", lo, hi),
+            `R-hat` = sprintf("%.3f", rhat))
+```
+
+### Held-out dates
+
+```{r pair-holdout-table}
+ho5_sum |>
+  filter(pair_class != "All pairs") |>
+  mutate(pair_class = factor(pair_class, levels = c("Recorded before", "Not recorded before"))) |>
+  arrange(pair_class, model) |>
+  transmute(Pairs = pair_class, Model = model, `Recorded on held-out date` = recorded,
+            Predicted = sprintf("%.1f", predicted),
+            `Log score (per pair)` = sprintf("%.4f", log_score), AUC = sprintf("%.3f", auc))
+```
+
+```{r pair-holdout-repeat}
+ho5_pairs |>
+  filter(model %in% c("Metaweb", "Metaweb + pair"), n_detected > 0) |>
+  group_by(model, n_detected) |>
+  summarise(recorded = sum(y), predicted = sum(p_rec), .groups = "drop") |>
+  pivot_wider(names_from = model, values_from = predicted) |>
+  transmute(`Dates recorded before` = n_detected, `Recorded on held-out date` = recorded,
+            `Metaweb` = sprintf("%.1f", Metaweb), `Metaweb + pair` = sprintf("%.1f", `Metaweb + pair`))
+```
+
+```{r pair-holdout-calibration, fig.height = 4}
+ho5_pairs |>
+  filter(pair_class == "Not recorded before", model %in% c("Abundance", "Metaweb", "Metaweb + pair")) |>
+  group_by(model) |>
+  mutate(bin = ntile(p_rec, 8)) |>
+  group_by(model, bin) |>
+  summarise(predicted = mean(p_rec), observed = mean(y), .groups = "drop") |>
+  ggplot(aes(predicted, observed, colour = model)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
+  scale_colour_manual(values = ho5_pal) +
+  labs(x = "Predicted P(recorded on held-out date), octile mean", y = "Share recorded",
+       title = "New pairs: calibration with pair strengths",
+       subtitle = "Pairs not recorded on the other dates; octiles of each model's prediction")
+```
+
+### Inferred networks
+
+```{r pair-links-table}
+bind_rows(
+  mw_networks |> group_by(Status = status) |>
+    summarise(Model = "3. Metaweb", Recorded = sum(links_observed), Expected = sum(links_expected),
+              Pairs = sum(n_pairs)),
+  pr_networks |> group_by(Status = status) |>
+    summarise(Model = "4. Metaweb + pair", Recorded = sum(links_observed), Expected = sum(links_expected),
+              Pairs = sum(n_pairs))
+) |>
+  mutate(`Expected ÷ recorded` = sprintf("%.2f", Expected / Recorded),
+         Connectance = sprintf("%.0f%%", 100 * Expected / Pairs),
+         Expected = round(Expected)) |>
+  select(-Pairs) |>
+  arrange(Status, Model)
+```
+
+```{r pair-strength, fig.height = 3.8}
+pr_eff <- pr_pairs |>
+  left_join(bee_n, by = c("site_year", "pollinator")) |>
+  left_join(plant_n, by = c("site_year", "plant")) |>
+  mutate(effort = cut(pmin(bee_n, plant_n), c(0, 1, 2, 4, 8, 16, Inf), labels = eff_lab)) |>
+  group_by(effort) |>
+  summarise(model = "Metaweb + pair", ratio = sum(prob) / sum(n_detected > 0), .groups = "drop")
+bind_rows(filter(effort, model == "Metaweb") |> mutate(model = as.character(model)), pr_eff) |>
+  ggplot(aes(effort, ratio, colour = model, group = model)) +
+  geom_hline(yintercept = 1, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
+  scale_colour_manual(values = ho5_pal) +
+  labs(x = "Specimens collected of the pair's rarer species in the site-year",
+       y = "Expected ÷ recorded links", title = "Gap by effort, with and without pair strengths")
+```
+
+```{r pairstrength-convergence}
+tibble(`Local pairs differing by > 0.2 between chains` =
+         sprintf("%.1f%%", 100 * mean(pr_pairs$prob_chain_range > 0.2)),
+       `Metaweb pairs differing by > 0.2 between chains` =
+         sprintf("%.1f%%", 100 * mean(pr_cp$prob_chain_range > 0.2)),
+       `Chain SD of network totals (median)` =
+         sprintf("%.2f links", median(pr_networks$links_expected_chain_sd)))
+```
+
+### What this shows
+
+- **Pair strengths vary, but moderately.** τ ≈ `r sprintf("%.2f", pr_med["tau"])`:
+  one standard deviation multiplies a pair's interaction rate by about
+  `r sprintf("%.1f", exp(pr_med["tau"]))`.
+- **They hardly change the held-out predictions.**
+  - New records: `r sprintf("%.0f", ho5_sum$predicted[ho5_sum$model == "Metaweb + pair" & ho5_sum$pair_class == "Not recorded before"])`
+    predicted against 78 actual, down from 172 without pair strengths. The
+    log score is the best of all models, but only slightly; the ranking
+    (AUC) is unchanged.
+  - Repeat records are predicted slightly worse, and pairs recorded once
+    are still over-predicted by about 45%. Pair heterogeneity is not what
+    makes the models over-predict.
+- **The networks get denser, not sparser:**
+  `r format(round(sum(pr_networks$links_expected)), big.mark = ",")` local
+  links (`r sprintf("%.1f", sum(pr_networks$links_expected) / sum(pr_networks$links_observed))`×
+  recorded, connectance `r sprintf("%.0f%%", 100 * sum(pr_networks$links_expected) / sum(pr_networks$n_pairs))`).
+  If some pairs interact weakly, more real links can go unrecorded, so
+  heterogeneity loosens the density constraint rather than tightening it.
+- **The over-prediction is in detection on the held-out date itself.** Even
+  the observed network (recorded pairs as certain links) predicts 19% more
+  repeat records than occur, and the excess sits in pairs seen once. The
+  activity predicted for a date from the seasonal curves misses
+  date-to-date variation in catches: weather, flowering on the day,
+  netting conditions. Because detection is concave in the rate, ignoring
+  that variation overstates the chance of a record. A random effect on each
+  site × date in the detection model is the next thing to try.
+- **Mixing is slower than in section 11.** Parameters have R-hat ≤ 1.07,
+  but `r sprintf("%.0f%%", 100 * mean(pr_pairs$prob_chain_range > 0.2))` of
+  local pairs differ by more than 0.2 between chains.
+
+## 16. Reproducing sections 13–15
+
+```
+# held-out refits (one random date dropped from each site-year with >= 4 dates)
+ECO_HOLDOUT=1 Rscript R/abundance.R
+for m in pooled abundance metaweb metaweb_pair; do
+  for k in 1 2 3 4; do ECO_HOLDOUT=1 ECO_WORKERS=50 Rscript R/reconstruct_$m.R chain $k & done
+done; wait
+for m in pooled abundance metaweb metaweb_pair; do ECO_HOLDOUT=1 Rscript R/reconstruct_$m.R combine; done
+# pair-strength model on all dates
+for k in 1 2 3 4; do Rscript R/reconstruct_metaweb_pair.R chain $k & done; wait
+Rscript R/reconstruct_metaweb_pair.R combine
+Rscript R/holdout_check.R
+```

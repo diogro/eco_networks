@@ -11,6 +11,8 @@
 #     posterior draws of (alpha, beta);
 #   - abundance and metaweb models: 1 - exp(-exp(b0 + b1 za + b2 zb)) with the
 #     activities predicted for the held-out date, averaged over draws of b;
+#   - metaweb + pair effect: averaged over stored posterior states of P(link),
+#     the pair's strength and b (R/reconstruct_metaweb_pair.R);
 #   - "recorded only": P(link) = 1 for pairs recorded on the other dates and 0
 #     otherwise (the observed network), with the abundance model's detection.
 # P(link) and the detection draws are combined as posterior means, ignoring
@@ -77,15 +79,38 @@ prob_of <- function(dir) {
     pull(prob)
 }
 q <- exp(lq)
+
+# pair-effect model: average over stored posterior states, since detection
+# depends on each pair's sampled strength
+pair_dir <- "data/reconstruction_metaweb_pair_holdout"
+pair_rec <- NULL
+if (file.exists(file.path(pair_dir, "pairs.csv"))) {
+  key <- paste(base$site_year, base$plant, base$pollinator)
+  pr <- sapply(list.files(pair_dir, "^chain_[0-9]+[.]rds$", full.names = TRUE), function(f) {
+    ch <- readRDS(f)
+    i <- match(key, ch$keys); s <- seq_len(ch$store$i)
+    stopifnot(!anyNA(i))
+    pA <- ch$store$pA[i, s, drop = FALSE]
+    th <- ch$store$theta[s, , drop = FALSE]
+    lam <- outer(base$za, th[, 2]) + outer(base$zb, th[, 3]) +
+      matrix(th[, 1], nrow(base), length(s), byrow = TRUE) + ch$store$eps[ch$mw[i], s, drop = FALSE]
+    rowMeans(pA * (1 - exp(-exp(lam))) + (1 - pA) * q)
+  })
+  pair_rec <- rowMeans(pr)
+}
+
 preds <- bind_rows(
-  mutate(base, model = "Recorded only", p_link = as.numeric(n_detected > 0), p_det = d_ab),
+  mutate(base, model = "Recorded only", p_pre = NA_real_, p_link = as.numeric(n_detected > 0), p_det = d_ab),
   mutate(base, model = "Pooled Beta", p_link = prob_of("data/reconstruction_pooled_holdout"), p_det = det_beta),
   mutate(base, model = "Abundance", p_link = prob_of("data/reconstruction_abundance_holdout"), p_det = d_ab),
-  mutate(base, model = "Metaweb", p_link = prob_of("data/reconstruction_metaweb_holdout"), p_det = d_mw)
+  mutate(base, model = "Metaweb", p_link = prob_of("data/reconstruction_metaweb_holdout"), p_det = d_mw),
+  if (!is.null(pair_rec)) mutate(base, model = "Metaweb + pair", p_link = prob_of(pair_dir),
+                                 p_det = NA_real_, p_pre = pair_rec)
 ) |>
-  mutate(p_rec = p_link * p_det + (1 - p_link) * q,
+  mutate(p_rec = coalesce(p_pre, p_link * p_det + (1 - p_link) * q),
          pair_class = if_else(n_detected > 0, "Recorded before", "Not recorded before"),
-         model = factor(model, levels = c("Recorded only", "Pooled Beta", "Abundance", "Metaweb")))
+         model = factor(model, levels = c("Recorded only", "Pooled Beta", "Abundance", "Metaweb",
+                                          "Metaweb + pair")))
 stopifnot(!anyNA(preds$p_rec))
 
 auc <- function(p, y) {
