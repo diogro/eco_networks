@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refit the three models of the report and the variants of its section 9, on
+# Refit the four models of the report and the variants of its section 9, on
 # all dates and on the held-out data, score them and render the report.
 # Run from the repo root: ./run_all.sh
 # About 3 h on 448 cores (up to ~430 processes at a time).
@@ -29,9 +29,12 @@ done
 # (one process each)
 for h in 0 1; do
   chains pooled $h 50
-  for m in metaweb_beta metaweb metaweb_pair metaweb_date; do chains $m $h 1; done
+  # model 3 (metaweb) and model 4 (pair strengths fitted to counts) at twice the length
+  ECO_ITER_SCALE=2 chains metaweb $h 1
+  ECO_ITER_SCALE=2 ECO_COUNTS=1 chains metaweb_pair $h 1
+  for m in metaweb_beta metaweb_pair metaweb_date; do chains $m $h 1; done
+  # with bloom presence: 3a (model 3), 3e (pair strengths, presence), 4a (model 4)
   ECO_FLORAL=1 ECO_ITER_SCALE=2 chains metaweb $h 1
-  # pair strengths with bloom presence: recorded / not (3e) and specimen counts (weighted)
   ECO_FLORAL=1 ECO_ITER_SCALE=2 chains metaweb_pair $h 1
   ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=1 chains metaweb_pair $h 1
 done
@@ -39,10 +42,12 @@ wait
 # phase B: variant 3b, abundance-driven detection without the metaweb (fork workers)
 for h in 0 1; do chains abundance $h 50; done
 wait
-for m in pooled metaweb_beta abundance metaweb metaweb_pair metaweb_date; do
+for m in pooled metaweb_beta abundance metaweb_pair metaweb_date; do
   for h in 0 1; do ECO_HOLDOUT=$h Rscript R/reconstruct_$m.R combine > /dev/null; done
 done
 for h in 0 1; do
+  ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R combine > /dev/null
+  ECO_ITER_SCALE=2 ECO_COUNTS=1 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R combine > /dev/null
   ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R combine > /dev/null
   for c in 0 1; do
     ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=$c ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R combine > /dev/null

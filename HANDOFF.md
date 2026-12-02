@@ -1,6 +1,6 @@
 # Hand-off: latent plant–pollinator networks
 
-Status at 2 December 2026. Branch `latent-networks` of this repo. It needs
+Status at 2 December 2026 (afternoon). Branch `latent-networks` of this repo. It needs
 rgraphtool 0.7.2 from branch `llr-state` of the rgraphtool repo, which is
 not yet merged into rgraphtool `main`.
 
@@ -26,18 +26,19 @@ without proper bipartite support.
 |---|---|
 | Specimen table used by every model (netted bees only) | `data/spec.Rdata` (`spec`: one row per specimen; `SiteYear`, `Site`, `Date`, `JulianDate`, `GenusSpecies` = bee, `PlantGenusSpecies`) |
 | Complete specimen table, with pan traps (pans not used by any model) | `data/specimens-complete.csv` |
-| Floral quadrat surveys (bloom presence used by model 3) | `data/veg-complete.RData` (`dd`); cleaned in `data/independent/` |
+| Floral quadrat surveys (bloom presence used by variants 3a, 3e, 4a only) | `data/veg-complete.RData` (`dd`); cleaned in `data/independent/` |
 | Published network weights (used only as a check) | `data/all_networks_years_2020.Rdata` |
 | Report: all results, figures, interpretation | `reports/latent_networks.Rmd`; render to `reports/latent_networks.html` (ignored by git, about 14 MB) |
+| Lecture-style walk-through of models 1–4 (diagrams, equations, network figures drawn with rgraphtool) | `reports/model_explainer.Rmd`; render to `reports/model_explainer.html` (about 8 MB). Needs the fits of models 1–4. |
 | Paper and its code | `original paper/` (untracked) |
 | Field sampling protocol, 2014 | `sampling_protocol_2014.doc` (untracked; summarised below) |
 | All model outputs | `data/*/` (all ignored by git; regenerate with the commands below) |
 
 ## Pipeline
 
-Run every script from the repo root. The report is built around three
+Run every script from the repo root. The report is built around four
 models, each adding one thing to the one before; the other fits are
-variants kept for its section 9.
+variants kept for its section 10.
 
 | Step | Script | Output | Time per chain |
 |---|---|---|---|
@@ -46,13 +47,14 @@ variants kept for its section 9.
 | Activity models | `R/abundance.R`; `ECO_FLORAL=1` adds bloom presence to the plant model | `data/abundance/`, `data/abundance_floral/` | 30 s in all |
 | **1. Pooled Beta** | `R/reconstruct_pooled.R` | `data/reconstruction_pooled/` | 24 min, 100 workers |
 | **2. Metaweb** (Beta detection) | `R/reconstruct_metaweb_beta.R` | `data/reconstruction_metaweb_beta/` | 12 min, one process |
-| **3. Metaweb + abundance** (bloom presence in the plant activity) | `ECO_FLORAL=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb.R` | `data/reconstruction_metaweb_floral/` | 47 min, one process |
-| Variant 3a: model 3 with visitation only | `R/reconstruct_metaweb.R` | `data/reconstruction_metaweb/` | 24 min, one process |
+| **3. Metaweb + abundance** (visitation-only plant activity) | `ECO_ITER_SCALE=2 R/reconstruct_metaweb.R` | `data/reconstruction_metaweb/` | 47 min, one process |
+| **4. Interaction rates** (weighted; 3 + pair strength, fitted to specimen counts) | `ECO_COUNTS=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_count/` (`rate` in `pairs.csv`, `strength` in `metaweb.csv`) | 105 min, one process |
+| Variant 3a: model 3 with bloom presence | `ECO_FLORAL=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb.R` | `data/reconstruction_metaweb_floral/` | 47 min, one process |
 | Variant 3b: no metaweb | `R/reconstruct_abundance.R` | `data/reconstruction_abundance/` | 44 min, 100 workers |
-| Variant 3c: 3a + pair strength | `R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_pair/` | 45 min, one process |
-| Variant 3d: 3a + site × date effect | `R/reconstruct_metaweb_date.R` | `data/reconstruction_metaweb_date/` | 36 min, one process |
-| Variant 3e: model 3 + pair strength | `ECO_FLORAL=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_pair_floral/` | 85 min, one process |
-| **4. Interaction rates** (weighted; 3e fitted to specimen counts) | `ECO_COUNTS=1 ECO_FLORAL=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_count_floral/` (`rate` in `pairs.csv`, `strength` in `metaweb.csv`) | 110 min, one process |
+| Variant 3c: 3 + pair strength (model 4 on presence) | `R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_pair/` | 45 min, one process |
+| Variant 3d: 3 + site × date effect | `R/reconstruct_metaweb_date.R` | `data/reconstruction_metaweb_date/` | 36 min, one process |
+| Variant 3e: 3c with bloom | `ECO_FLORAL=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_pair_floral/` | 85 min, one process |
+| Variant 4a: model 4 with bloom | `ECO_FLORAL=1 ECO_COUNTS=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_count_floral/` | 110 min, one process |
 | Link-penalty scan on 3b | `R/reconstruct_penalty.R chain k c`, then `R/penalty_scan.R` (after the held-out check) | `data/reconstruction_penalty_<c>_holdout/`, `data/holdout_check/penalty_scan.csv` | 8 min (short runs), 50 workers |
 | Held-out-date check | `ECO_HOLDOUT=1` for all of the above, then `R/holdout_check.R` | `data/*_holdout/`, `data/holdout_check/` | as above |
 | Bloom presence vs quadrat count vs netting | `R/floral_vs_visitation.R` | `data/holdout_check/floral_*.csv` | seconds |
@@ -96,9 +98,9 @@ Shared across models:
    recorded on date t with
    d = 1 − exp(−exp(b₀ + b₁ z(log bee activity) + b₂ z(log plant activity))).
    Activities come from Poisson-lognormal GLMMs (lme4, `nAGQ = 0`) of netted
-   counts; the plant model has bloom presence (the plant was in at least
-   one quadrat of the date's floral survey) and "no survey" as fixed
-   effects. Chains run twice the default length.
+   counts (plants: visits received). Chains run twice the default length.
+   The floral survey is not used: bloom presence improves predictions of
+   which plants are netted on a date but not of their links (variant 3a).
 
 4. **Interaction rates (weighted).** Model 3 plus τ·η_ij in log λ, η_ij ~
    N(0, 1) a strength per species pair shared across site-years (15
@@ -107,16 +109,17 @@ Shared across models:
    n ~ Poisson(q). Outputs the local rate E[A λ̄] (expected specimens per
    sampling date) and the metaweb strength E[exp(τη) | M = 1].
 
-Variants (report section 10): 3a is model 3 without bloom; 3b drops the
-metaweb and co-occurrence (one SBM per site-year); 3c adds the pair
-strength to 3a; 3d adds δ_kt ~ N(0, ω²) in log λ, shared by every pair on
-a site-date; 3e is model 4 fitted to recorded / not recorded. 3a–3d use
-visitation-only plant activity.
+Variants (report section 10): 3a is model 3 with bloom presence (the plant
+was in at least one quadrat of the date's floral survey, plus a "no survey"
+term) in the plant activity; 3b drops the metaweb and co-occurrence (one
+SBM per site-year); 3c is model 4 fitted to recorded / not recorded; 3d
+adds δ_kt ~ N(0, ω²) in log λ, shared by every pair on a site-date; 3e and
+4a are 3c and model 4 with bloom.
 
 Models 3–4 and the variants pass a per-dyad log-likelihood ratio to
 rgraphtool through `llr_block_state()`. Model 4's weights live outside the
 block model; putting them inside needs rgraphtool work (milestone 15 of
-its `ROADMAP.md`, on its local branch `latent-poisson`, not committed).
+its `ROADMAP.md`, branch `latent-poisson`).
 
 ## Results so far
 
@@ -128,55 +131,64 @@ p is conditioned as p / (p + (1 − p) A B), A (B) the chance that the bee
 `R/holdout.R`). The other 173 held-out records involve a species not seen
 on the other dates and cannot be predicted by any of the models.
 
-| | 1. Pooled Beta | 2. Metaweb | 3. Metaweb + abundance | 4. Interaction rates | 3a. visitation only | 3b. no metaweb | 3c. 3a + pair | 3d. 3a + date | 3e. 3 + pair |
-|---|---|---|---|---|---|---|---|---|---|
-| Inferred ÷ recorded links (2,742 recorded) | 2.6 | 2.1 | 3.2 | 3.5 | 3.2 | 3.8 | 3.6 | 3.5 | 3.7 |
-| Connectance among recorded species | 62% | 49% | 76% | 83% | 77% | 90% | 87% | 83% | 88% |
-| New records predicted (actual 78) | 48 | 48 | 77 | 71 | 74 | 85 | 69 | 82 | 72 |
-| Repeat records predicted (actual 214) | 131 | 130 | 184 | 183 | 185 | 177 | 188 | 189 | 187 |
-| Log score per pair | −0.718 | −0.711 | −0.580 | −0.537 | −0.559 | −0.582 | **−0.521** | −0.558 | −0.542 |
-| AUC | 0.73 | 0.74 | 0.77 | 0.82 | 0.79 | 0.76 | **0.83** | 0.79 | 0.81 |
-| Unconditional log score, all 4,980 pairs | −0.191 | −0.188 | −0.139 | **−0.136** | −0.142 | −0.146 | −0.141 | −0.148 | −0.136 |
+| | 1. Pooled Beta | 2. Metaweb | 3. Metaweb + abundance | 4. Interaction rates | 3a. 3 + bloom | 3b. no metaweb | 3c. 3 + pair | 3d. 3 + date | 3e. 3c + bloom | 4a. 4 + bloom |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Inferred ÷ recorded links (2,742 recorded) | 2.6 | 2.1 | 3.2 | 3.5 | 3.2 | 3.8 | 3.6 | 3.5 | 3.7 | 3.5 |
+| Connectance among recorded species | 62% | 49% | 77% | 83% | 76% | 90% | 87% | 83% | 88% | 83% |
+| New records predicted (actual 78) | 48 | 48 | 74 | 69 | 77 | 85 | 69 | 82 | 72 | 71 |
+| Repeat records predicted (actual 214) | 131 | 130 | 185 | 184 | 184 | 177 | 188 | 189 | 187 | 183 |
+| Log score per pair | −0.718 | −0.711 | −0.559 | **−0.521** | −0.580 | −0.582 | **−0.521** | −0.558 | −0.542 | −0.537 |
+| AUC | 0.73 | 0.74 | 0.79 | **0.83** | 0.77 | 0.76 | **0.83** | 0.79 | 0.81 | 0.82 |
+| Unconditional log score, all 4,980 pairs | −0.191 | −0.188 | −0.142 | −0.141 | −0.139 | −0.146 | −0.141 | −0.148 | **−0.136** | **−0.136** |
 
 The observed network (recorded pairs as the only links, model 3's
-detection) scores −1.414 given the species (−0.221 unconditionally).
+detection) scores −1.402 given the species (−0.223 unconditionally).
+Paired differences in log score with site-year bootstrap intervals are in
+the variants table of the report (section 10).
 
 What has been learned:
 - **The old over-prediction was a species problem.** Unconditionally every
-  model predicted 2.2–2.6× too many new records. Model 3 puts only 43% of
+  model predicted 2.2–2.6× too many new records. Model 3 puts only 41% of
   its predicted records on pairs whose species both turned up; given the
-  species it predicts 77 new records against 78.
+  species it predicts 74 new records against 78.
 - **Models 1 and 2 under-predict given the species** (48 new, 131
-  repeats): Beta detection is the same on every date. Activity-driven
-  detection is what makes the conditional predictions right.
-- **Pair strengths are the largest gain** (3a → 3c, 3 → 3e: about +0.04
-  in log score). Fitting them to counts (model 4) adds a little more.
-- **Counts are very overdispersed** (φ ≈ 0.56); τ ≈ 0.94 in model 4.
+  repeats): Beta detection is the same on every date.
+- **Activity-driven detection is the largest gain** (2 → 3: +0.152, 95%
+  interval +0.086 to +0.215; 1 → 3b: +0.136).
+- **Pair strengths are the next** (3 → 3c and 3 → 4: +0.038). Fitting
+  them to counts instead of presence adds nothing measurable to
+  prediction (4 and 3c both −0.521); what counts add is the weighted
+  network.
+- **Counts are very overdispersed** (φ ≈ 0.57); τ ≈ 0.93 in model 4.
 - **Unrecorded links are weak.** In model 4 they are 71% of the links but
-  19% of the expected interaction rate (median rate 0.034 specimens per
+  19% of the expected interaction rate (median rate 0.03 specimens per
   date, against 0.32 for recorded links). The rates agree between chains
-  (median chain range 0.003) though the binary densities do not.
-- **Bloom helps predict species, not links.** Unconditionally model 3
-  beats 3a (−0.139 against −0.142); given the species it is worse (−0.580
-  against −0.559), and 3e is worse than 3c.
+  (median chain range 0.002) though the binary densities do not.
+- **Bloom helps predict species, not links.** Unconditionally 3a beats
+  model 3 (−0.139 against −0.142); given the species it scores 0.021
+  lower (interval −0.001 to 0.046), and so do 3e against 3c and 4a
+  against 4. So models 3–4 use visitation alone (decided 2 December 2026).
 - **Dense networks are supported.** Given the species, the link penalty
   (networks near the recorded ones) predicts 21 new records at c = 1
   against 78, and scores worse at every c.
-- **Bloom presence is enough; quadrat counts add little.** A known link is
-  recorded on 44–56% of dates when its plant is in a quadrat and on 19%
-  when it is in none. Netting on other dates cannot stand in for the
-  survey.
+- **Bloom presence is enough; quadrat counts add little** (for known links
+  on all dates). Netting on other dates cannot stand in for the survey.
 - **Repeat records are under-predicted by every activity model** (about
-  184 against 214), pair strengths included. Possibly the independence
+  185 against 214), pair strengths included. Possibly the independence
   assumption of the conditioning.
 - **Sampling effort is per species, not per date** (report section 7).
 - **Date effects (3d)** are real (ω = 0.54) and do not help. The mean date
   effect of a site-year falls with its size (r = −0.80 with log
   specimens), which points to dilution.
 - **Mixing.** Detection parameters, τ, φ and model 4's rates mix well;
-  r₁, σ and pair-level metaweb probabilities do not (model 3: R-hat 1.17
-  for the metaweb link count; 30% of metaweb pairs differ by more than 0.2
+  r₁, σ and pair-level metaweb probabilities less so (model 3: R-hat 1.08
+  for the metaweb link count; 29% of metaweb pairs differ by more than 0.2
   between chains).
+- **The binary metaweb alone has no resolvable block structure.** A nested
+  bipartite SBM on the 852 recorded pairs finds one group per side; on
+  the specimen counts as a multigraph it finds 27 → 7 → 2 groups
+  (`reports/model_explainer.Rmd`). Another argument for weights under the
+  block model.
 - **Assembly.** Connectance falls slightly with hedgerow age, recorded or
   inferred, but only clearly under model 1. The paper's own metrics have
   not been recomputed.
@@ -187,7 +199,7 @@ What has been learned:
    not modelled. An occupancy layer would complete the model, allow
    unconditional scoring, and may be the right place for bloom.
 2. **Weighted networks in rgraphtool.** Milestone 15 of rgraphtool's
-   `ROADMAP.md` (local branch `latent-poisson`): a latent Poisson
+   `ROADMAP.md` (branch `latent-poisson`): a latent Poisson
    multigraph state with a per-dyad measurement of the multiplicity
    (counts per occasion with exposures), bipartite types, and multiplicity
    marginals. It would put model 4's weights under the block-model prior.

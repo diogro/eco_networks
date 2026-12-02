@@ -19,6 +19,7 @@ data/holdout_check/
 data/reconstruction_metaweb_pair/
 data/reconstruction_metaweb_date/
 data/reconstruction_metaweb_beta/
+data/reconstruction_metaweb_count/
 data/reconstruction_penalty_*/
 reports/*.html
 # unpublished lab data

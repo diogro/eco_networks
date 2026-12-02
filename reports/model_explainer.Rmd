@@ -1,0 +1,914 @@
+---
+title: "Latent plant–pollinator networks: the models"
+subtitle: "Four nested models for networks we only partly see"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+    fig_width: 9
+    fig_height: 4.5
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      dev = "png", dpi = 110)
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+```
+
+```{r packages}
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(ggplot2)
+  library(patchwork)
+  library(ggforce)
+  library(rgraphtool)
+})
+
+ink <- "#191919"; ink_2 <- "#666666"; grid_col <- "#e6e6e6"
+pal_model <- c(`1. Pooled Beta` = "#257de0", `2. Metaweb` = "#f47230",
+               `3. Metaweb + abundance` = "#00b894", `4. Interaction rates` = "#7a3e00")
+# Network figures follow rgraphtool's style (its bipartite plots): plants are
+# red circles, bees teal squares, links navy. Unrecorded links are pale and
+# dashed, so they read as weak. Model colours (lines, bars) are the validated
+# palette of the results report.
+col_plant <- "#e64b35"; col_bee <- "#00a087"; col_node_line <- "#222222"
+pal_side <- c(Plant = col_plant, Bee = col_bee, Plants = col_plant, Bees = col_bee)
+pal_status <- c(Recorded = "#3c5488", `Real, not recorded` = "#8491b4",
+                `Metaweb link, not realised here` = "#cfc6b8", Link = "#555555")
+lty_status <- c(Recorded = "solid", `Real, not recorded` = "22",
+                `Metaweb link, not realised here` = "13", Link = "solid")
+ramp_rate <- rev(hcl.colors(256, "YlGnBu"))[40:256]   # rgraphtool's matrix palette, light to dark
+ramp_blue <- c("#f4f8fd", "#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e")
+
+theme_set(theme_minimal(base_size = 11) +
+  theme(panel.grid.minor = element_blank(),
+        panel.grid.major = element_line(colour = grid_col, linewidth = 0.3),
+        axis.text = element_text(colour = ink_2), axis.title = element_text(colour = ink_2),
+        plot.title = element_text(colour = ink, face = "bold"),
+        plot.subtitle = element_text(colour = ink_2),
+        strip.text = element_text(colour = ink, face = "bold", hjust = 0),
+        legend.position = "top", legend.justification = "left", legend.title = element_blank()))
+
+# --- a bipartite network: bees on top, plants below -----------------------
+draw_bip <- function(plants, bees, edges, title = NULL, subtitle = NULL,
+                     weighted = FALSE, labels = TRUE, legend = FALSE) {
+  lay <- bind_rows(
+    tibble(name = plants, type = "Plant", x = seq(0, 1, length.out = length(plants)), y = 0),
+    tibble(name = bees, type = "Bee", x = seq(0, 1, length.out = length(bees)), y = 1))
+  e <- edges |>
+    left_join(filter(lay, type == "Plant") |> select(plant = name, x0 = x, y0 = y), by = "plant") |>
+    left_join(filter(lay, type == "Bee") |> select(bee = name, x1 = x, y1 = y), by = "bee")
+  if (!"w" %in% names(e)) e$w <- 1
+  seg <- if (weighted) {
+    geom_segment(data = e, aes(x0, y0, xend = x1, yend = y1, colour = status, linetype = status,
+                               linewidth = w), lineend = "round")
+  } else {
+    geom_segment(data = e, aes(x0, y0, xend = x1, yend = y1, colour = status, linetype = status),
+                 linewidth = 0.8, lineend = "round")
+  }
+  p <- ggplot() + seg +
+    geom_point(data = lay, aes(x, y, shape = type, fill = type), size = 4.4, stroke = 0.45,
+               colour = col_node_line) +
+    scale_shape_manual(values = c(Plant = 21, Bee = 22), guide = "none") +
+    scale_fill_manual(values = pal_side, guide = "none") +
+    scale_colour_manual(values = pal_status, drop = TRUE) +
+    scale_linetype_manual(values = lty_status, drop = TRUE) +
+    scale_y_continuous(limits = c(-0.25, 1.25)) +
+    scale_x_continuous(expand = expansion(add = 0.12)) +
+    labs(title = title, subtitle = subtitle) +
+    theme_void() +
+    theme(plot.title = element_text(colour = ink, face = "bold", size = 11),
+          plot.subtitle = element_text(colour = ink_2, size = 9.5),
+          legend.position = if (legend) "bottom" else "none", legend.title = element_blank())
+  if (weighted) p <- p + scale_linewidth(range = c(0.3, 3.2), guide = "none")
+  if (labels) p <- p +
+    geom_text(data = lay, aes(x, y + ifelse(type == "Bee", 0.17, -0.17), label = name),
+              size = 3, colour = ink_2)
+  p
+}
+
+# --- a weighted bipartite network, drawn by rgraphtool ----------------------
+# edges: plant, bee, w (rate). Colour and width both show the rate.
+rgt_weighted <- function(plants, bees, edges, title = NULL, subtitle = NULL, labels = TRUE,
+                         limits = range(edges$w), lwd = c(0.3, 3.4), log_scale = FALSE) {
+  inc <- matrix(0L, length(plants), length(bees), dimnames = list(plants, bees))
+  inc[cbind(match(edges$plant, plants), match(edges$bee, bees))] <- 1L
+  g <- bipartite_graph(inc, weight_mode = "binary")
+  nm <- graph_vertex_property(g, "name"); ty <- graph_vertex_property(g, "type")
+  el <- graph_edges(g)                           # graph order, as ggplot_graph() expects
+  pl <- ifelse(ty[el[, 1]], nm[el[, 2]], nm[el[, 1]])
+  be <- ifelse(ty[el[, 1]], nm[el[, 1]], nm[el[, 2]])
+  w <- edges$w[match(paste(pl, be), paste(edges$plant, edges$bee))]
+  stopifnot(!anyNA(w))
+  tr <- if (log_scale) log10 else identity
+  sc <- pmin(pmax((tr(w) - tr(limits[1])) / diff(tr(limits)), 0), 1)
+  pos <- cbind(ifelse(ty, (match(nm, bees) - 1) / max(1, length(bees) - 1),
+                      (match(nm, plants) - 1) / max(1, length(plants) - 1)),
+               as.numeric(ty))
+  lab <- tibble(x = pos[, 1], y = pos[, 2], name = nm, type = ifelse(ty, "Bee", "Plant"))
+  p <- ggplot_graph(g, pos = pos, vertex_color = ifelse(ty, col_bee, col_plant), vertex_size = 4,
+                    edge_color = tr(pmin(pmax(w, limits[1]), limits[2])),
+                    edge_lwd = lwd[1] + diff(lwd) * sc, edge_alpha = 0.95,
+                    main = title, subtitle = subtitle) +
+    scale_colour_gradientn(colours = ramp_rate, limits = tr(limits),
+                           labels = if (log_scale) function(x) signif(10^x, 2) else waiver(),
+                           name = "Expected\nspecimens\nper date") +
+    coord_cartesian(xlim = c(-0.06, 1.06), ylim = c(-0.25, 1.25), expand = FALSE) +
+    theme(plot.title = element_text(colour = ink, face = "bold", size = 11),
+          plot.subtitle = element_text(colour = ink_2, size = 9.5),
+          legend.position = "right", legend.title = element_text(colour = ink_2, size = 9)) +
+    # bees as squares, as in rgraphtool's bipartite views and the other diagrams
+    geom_point(data = lab, aes(x, y, shape = type, fill = type), size = 4.4, stroke = 0.45,
+               colour = col_node_line, inherit.aes = FALSE, show.legend = FALSE) +
+    scale_shape_manual(values = c(Plant = 21, Bee = 22)) +
+    scale_fill_manual(values = pal_side)
+  if (labels) p <- p + geom_text(data = lab, aes(x, y + ifelse(y > 0.5, 0.15, -0.15), label = name),
+                                 size = 3, colour = ink_2)
+  p
+}
+
+# --- a generative diagram ---------------------------------------------------
+# nodes: id, x, y, label (plotmath), kind: latent / observed / input / param
+# bands: xmin, xmax, ymin, ymax, label, fill (what is shared and what is not)
+draw_dag <- function(nodes, edges, bands = NULL, title = NULL, subtitle = NULL) {
+  r_of <- function(k) ifelse(k == "param", 0.14, 0.34)
+  e <- edges |>
+    left_join(select(nodes, from = id, x0 = x, y0 = y, k0 = kind), by = "from") |>
+    left_join(select(nodes, to = id, x1 = x, y1 = y, k1 = kind), by = "to") |>
+    mutate(L = sqrt((x1 - x0)^2 + (y1 - y0)^2),
+           xs = x0 + r_of(k0) * (x1 - x0) / L, ys = y0 + r_of(k0) * (y1 - y0) / L,
+           xe = x1 - (r_of(k1) + 0.03) * (x1 - x0) / L, ye = y1 - (r_of(k1) + 0.03) * (y1 - y0) / L)
+  circ <- filter(nodes, kind != "param")
+  p <- ggplot()
+  if (!is.null(bands)) p <- p +
+    geom_rect(data = bands, aes(xmin = xmin, xmax = xmax, ymin = ymin, ymax = ymax, fill = I(fill)),
+              colour = NA) +
+    geom_text(data = bands, aes(xmin + 0.08, ymax - 0.08, label = label), hjust = 0, vjust = 1,
+              size = 3.2, colour = ink_2, fontface = "italic")
+  p +
+    geom_segment(data = e, aes(xs, ys, xend = xe, yend = ye),
+                 arrow = arrow(length = unit(2.2, "mm"), type = "closed"),
+                 colour = ink_2, linewidth = 0.5) +
+    geom_circle(data = circ, aes(x0 = x, y0 = y, r = 0.34, fill = I(ifelse(kind == "observed", "#d9d9d9", "white")),
+                                 linetype = I(ifelse(kind == "input", "22", "solid"))),
+                colour = ink, linewidth = 0.5) +
+    geom_point(data = filter(nodes, kind == "param"), aes(x, y), size = 2.2, colour = ink) +
+    geom_text(data = nodes, aes(x, y + ifelse(kind == "param", 0.3, 0), label = label),
+              parse = TRUE, size = 4.1, colour = ink) +
+    coord_equal(clip = "off") +
+    labs(title = title, subtitle = subtitle) +
+    theme_void() +
+    theme(plot.title = element_text(colour = ink, face = "bold", size = 12),
+          plot.subtitle = element_text(colour = ink_2, size = 9.5))
+}
+dag_key <- function() {
+  k <- tibble(id = c("l", "o", "i", "p"), x = 0, y = c(3, 2, 1, 0),
+              label = c("''", "''", "''", "''"), kind = c("latent", "observed", "input", "param"))
+  draw_dag(k, tibble(from = character(), to = character())) +
+    annotate("text", x = 0.55, y = k$y,
+             label = c("unknown, inferred", "data", "estimated beforehand", "parameter"),
+             hjust = 0, size = 3.4, colour = ink_2) +
+    expand_limits(x = c(-0.5, 3.6), y = c(-0.5, 3.5))
+}
+band_shared <- "#eaf2fc"; band_local <- "#f4f4f4"
+```
+
+```{r data}
+source("R/holdout.R")
+spec <- load_spec(holdout = FALSE)
+med_of <- function(f) {
+  x <- read.csv(f) |> filter(kept)
+  sapply(x[, sapply(x, is.numeric)], median)
+}
+m1 <- med_of("data/reconstruction_pooled/hyper.csv")
+m2 <- med_of("data/reconstruction_metaweb_beta/params.csv")
+m3 <- med_of("data/reconstruction_metaweb/params.csv")
+m4 <- med_of("data/reconstruction_metaweb_count/params.csv")
+q <- 1e-4
+```
+
+# The problem
+
+A plant–pollinator network records which bees visit which plants.
+In the hedgerow study we build it from netting, because on each sampling date one person walks a transect for an hour and nets every bee seen on a flower, and every specimen becomes a record of one plant × bee pair.
+A site-year, i.e. one hedgerow in one year, is sampled on three or four dates in most cases, and its network is the union of the pairs recorded on any of them.
+
+Most interactions are rare, so a single date catches only a few of them and the weakest may never be caught.
+The recorded network is therefore a **sample** of the real one, and it loses weak links more often than strong ones.
+
+```{r toy-data}
+toy_plants <- paste0("P", 1:5); toy_bees <- paste0("B", 1:6)
+toy <- tribble(
+  ~plant, ~bee, ~w,
+  "P1", "B1", 3,   "P1", "B2", 2,   "P1", "B3", 0.8, "P2", "B1", 2,
+  "P2", "B2", 0.5, "P2", "B3", 0.3, "P3", "B4", 2.5, "P3", "B5", 1,
+  "P4", "B4", 1,   "P4", "B5", 2,   "P4", "B6", 0.4, "P5", "B5", 0.5,
+  "P5", "B6", 1.5, "P2", "B4", 0.3)
+toy_dates <- list(
+  `Date 1` = c("P1 B1", "P1 B2", "P3 B4", "P4 B5"),
+  `Date 2` = c("P1 B1", "P2 B1", "P3 B4", "P5 B6", "P3 B5"),
+  `Date 3` = c("P1 B1", "P4 B5", "P1 B2", "P4 B4"))
+toy <- toy |> mutate(key = paste(plant, bee), recorded = key %in% unlist(toy_dates))
+```
+
+```{r fig-problem, fig.height = 6.2, fig.width = 10}
+p_true <- draw_bip(toy_plants, toy_bees, mutate(toy, status = "Link"), weighted = TRUE,
+                   title = "The real network", subtitle = "Line width: how often the pair interacts")
+p_dates <- lapply(names(toy_dates), function(d)
+  draw_bip(toy_plants, toy_bees, filter(toy, key %in% toy_dates[[d]]) |> mutate(status = "Recorded"),
+           title = d, subtitle = sprintf("%d pairs netted", length(toy_dates[[d]]))))
+p_union <- draw_bip(toy_plants, toy_bees, filter(toy, recorded) |> mutate(status = "Recorded"),
+                    title = "What we see", subtitle = "Pairs recorded on any date")
+p_miss <- draw_bip(toy_plants, toy_bees,
+                   mutate(toy, status = if_else(recorded, "Recorded", "Real, not recorded")),
+                   title = "What we missed", subtitle = "The weak links went unrecorded", legend = TRUE)
+(p_true | p_dates[[1]] | p_dates[[2]]) / (p_dates[[3]] | p_union | p_miss)
+```
+
+If sampling were close to complete, each extra date would add few new pairs.
+In most site-years the last date still adds pairs that no earlier date recorded.
+
+```{r fig-accumulation, fig.height = 4}
+acc <- spec |>
+  distinct(SiteYear, Date, plant = PlantGenusSpecies, bee = GenusSpecies) |>
+  arrange(SiteYear, Date) |>
+  group_by(SiteYear) |>
+  mutate(date_i = dense_rank(Date), new = !duplicated(paste(plant, bee))) |>
+  group_by(SiteYear, date_i) |>
+  summarise(new = sum(new), .groups = "drop_last") |>
+  mutate(cum = cumsum(new), n_dates = max(date_i)) |>
+  ungroup()
+acc_last <- acc |> filter(date_i == n_dates, n_dates >= 4)
+p_a <- ggplot(filter(acc, n_dates >= 4), aes(date_i, cum, group = SiteYear)) +
+  geom_line(colour = "#8491b4", linewidth = 0.35, alpha = 0.7) +
+  scale_x_continuous(breaks = 1:10) +
+  labs(x = "Sampling date (in order)", y = "Distinct pairs recorded so far",
+       title = "Pairs keep accumulating", subtitle = "One line per site-year with four or more dates")
+p_b <- ggplot(acc_last, aes(new / cum)) +
+  geom_histogram(binwidth = 0.05, boundary = 0, fill = "#3c5488", colour = "white") +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Share of the site-year's pairs first recorded on its last date", y = "Site-years",
+       title = "The last date still adds new pairs",
+       subtitle = sprintf("Median %.0f%%", 100 * median(acc_last$new / acc_last$cum)))
+p_a + p_b
+```
+
+We want the **latent network**, i.e. the network we would record with unlimited sampling, inferred from the records we have and with a posterior probability for every pair.
+The four models below build that inference in steps, and each adds one assumption to the one before.
+
+# The common skeleton
+
+All four models share three layers.
+
+1. **A latent network.** For site-year *k*, $A_{kij} = 1$ if plant *i* and bee *j* interact there and $A_{kij} = 0$ otherwise.
+   This is the unknown we infer.
+2. **A prior on networks.** Before any records are seen, some networks are more plausible than others.
+   We use a *nested stochastic block model* (SBM), in which species fall into groups and the probability of a link depends on the groups of its two species.
+3. **A measurement model.** It gives the probability of the records on each sampling date, both for a real link and for a pair that does not interact.
+
+Bayes' rule combines them,
+
+$$
+P(A \mid \text{records}) \;\propto\; P(\text{records} \mid A)\; P(A).
+$$
+
+The measurement model factorises over pairs and dates.
+For a pair that does not interact we allow a false-positive rate of $q = 10^{-4}$ per date, because a bee netted on a flower is direct evidence and a false record needs a misidentification.
+Everything the records say about one pair then reduces to one number, its **log-likelihood ratio**
+
+$$
+\ell_{kij} = \log \frac{P(\text{records of } ij \mid A_{kij} = 1)}{P(\text{records of } ij \mid A_{kij} = 0)} .
+$$
+
+A single record adds about $-\log q \approx 9$ to $\ell$, so a pair recorded even once is a link with near certainty.
+A pair never recorded has a negative $\ell$, and the more chances it had to be recorded, the more negative it is.
+The four models differ only in **how they compute $\ell$** and in **what they share across site-years**.
+The block model and its sampler, from the [rgraphtool](https://github.com/diogro/rgraphtool) package (after Peixoto 2018, *Phys. Rev. X* 8:041011), take the $\ell$ values as input.
+
+```{r fig-skeleton, fig.height = 3.6, fig.width = 9}
+sk_nodes <- tribble(
+  ~id, ~x, ~y, ~label, ~kind,
+  "g", 0, 2.4, "g[k]", "latent",
+  "A", 1.6, 2.4, "A[kij]", "latent",
+  "x", 3.2, 2.4, "x[kijt]", "observed",
+  "q", 3.2, 3.8, "q", "param",
+  "d", 1.6, 3.8, "'detection'", "param")
+sk_edges <- tribble(~from, ~to, "g", "A", "A", "x", "q", "x", "d", "x")
+p_dag <- draw_dag(sk_nodes, sk_edges, title = "How records arise",
+                  subtitle = "groups → latent links → records on each date")
+p_dag + dag_key() + plot_layout(widths = c(2.2, 1))
+```
+
+In the diagrams, white circles are unknowns that the model infers, grey circles are data, dashed circles are quantities estimated beforehand and held fixed, and dots are parameters.
+$g_k$ is the group membership of every species in site-year $k$, $A_{kij}$ is the latent link, and $x_{kijt}$ indicates whether the pair was recorded on date $t$.
+
+## The block-model prior
+
+An SBM assumes that species in the same group link to the same kinds of partners at similar rates.
+The assumption is mild, and it lets unrecorded pairs borrow information from their groups.
+A never-recorded pair whose two groups interact often gets a higher prior link probability than a pair from groups that rarely interact.
+
+```{r fig-sbm, fig.height = 4.2}
+set.seed(3)
+pg <- rep(1:3, c(4, 5, 3)); bg <- rep(1:3, c(6, 5, 4))
+dens <- matrix(c(0.85, 0.15, 0.05,
+                 0.20, 0.70, 0.10,
+                 0.05, 0.30, 0.80), 3, byrow = TRUE)
+adj <- expand.grid(i = seq_along(pg), j = seq_along(bg)) |>
+  mutate(gp = pg[i], gb = bg[j], p = dens[cbind(gp, gb)], a = rbinom(n(), 1, p))
+p_adj <- ggplot(adj, aes(j, i, fill = factor(a))) +
+  geom_tile(colour = "white", linewidth = 0.6) +
+  geom_vline(xintercept = cumsum(table(bg))[-3] + 0.5, colour = ink_2, linewidth = 0.4) +
+  geom_hline(yintercept = cumsum(table(pg))[-3] + 0.5, colour = ink_2, linewidth = 0.4) +
+  scale_fill_manual(values = c(`0` = "#f4f8fd", `1` = "#1b64be"), labels = c("no link", "link")) +
+  scale_y_reverse(breaks = NULL) + scale_x_continuous(breaks = NULL) +
+  labs(x = "Bees, sorted by group", y = "Plants, sorted by group",
+       title = "A network drawn from an SBM", subtitle = "Links are dense within some group pairs") +
+  coord_equal()
+p_dens <- as_tibble(dens, .name_repair = ~ paste0("Bee group ", 1:3)) |>
+  mutate(plant = paste("Plant group", 1:3)) |>
+  pivot_longer(-plant) |>
+  ggplot(aes(name, plant, fill = value)) +
+  geom_tile(colour = "white", linewidth = 1) +
+  geom_text(aes(label = sprintf("%.2f", value), colour = value > 0.5), size = 3.6) +
+  scale_colour_manual(values = c(`FALSE` = ink, `TRUE` = "white"), guide = "none") +
+  scale_fill_gradientn(colours = ramp_blue, limits = c(0, 1), guide = "none") +
+  scale_y_discrete(limits = rev) +
+  labs(x = NULL, y = NULL, title = "Link probability by group pair",
+       subtitle = "Inferred jointly with the groups") +
+  theme(panel.grid = element_blank()) + coord_equal()
+p_adj + p_dens + plot_layout(widths = c(1.2, 1))
+```
+
+In the *nested* SBM the groups are themselves grouped, level after level, up to a top level that separates plants from bees.
+The hierarchy lets the data choose the number of groups without overfitting, because each level acts as the prior for the one below.
+The model is *bipartite*, i.e. plants and bees never share a group and only plant × bee pairs can link.
+
+We fitted a nested bipartite SBM with rgraphtool to all specimens of the study, pooled into one plant × bee multigraph with one edge per specimen.
+On the 852 recorded pairs alone, as a 0/1 network, the block model finds a single group on each side.
+The specimen counts carry the group structure, which is one motivation for the weighted model 4.
+
+```{r sbm-fit}
+cnt <- unclass(xtabs(~ PlantGenusSpecies + GenusSpecies, spec))
+g_cnt <- bipartite_graph(cnt, weight_mode = "multigraph", dim_labels = c("Plants", "Bees"))
+set.seed(4)
+sbm_cnt <- minimize_nested_bipartite_blockmodel_dl(g_cnt, nruns = 5L)
+sbm_B <- sapply(sbm_cnt$levels, function(x) length(unique(x)))
+```
+
+```{r fig-hierarchy, fig.height = 7.5, fig.width = 7.5}
+# ggplot_hierarchy() takes a nested state; the bipartite levels are type-pure,
+# so the same levels define one
+ggplot_hierarchy(nested_block_state(sbm_cnt$graph, levels = sbm_cnt$levels),
+                 main = "The nested block model of the pooled specimens") +
+  labs(subtitle = sprintf("%s groups at successive levels, with links bundled along the hierarchy",
+                          paste(sbm_B, collapse = " → ")))
+```
+
+Species sit on the circle, coloured by their lowest-level group, the blue tree is the hierarchy of groups, and edges are bundled along the tree.
+Below, the recorded pairs (0/1) are sorted by the same groups, and one level up the block view shows how strongly each plant group links to each bee group.
+
+```{r fig-sbm-real, fig.height = 11, fig.width = 9}
+b01 <- cnt; b01[b01 > 0] <- 1
+st01 <- bipartite_block_state(bipartite_graph(b01, weight_mode = "binary", dim_labels = c("Plants", "Bees")),
+                              blocks = sbm_cnt$levels[[1]], dim_labels = c("Plants", "Bees"))
+p_mat <- ggplot_bipartite(st01, "matrix", palette = c("#ffffff", "#3c5488"),
+                          main = "Recorded pairs, sorted by group") +
+  theme(legend.position = "none")
+p_meso <- ggplot_bipartite(sbm_cnt, "meso", level = 2L, main = "Group-level links, second level")
+p_mat / p_meso + plot_layout(heights = c(1.25, 1))
+```
+
+# Model 1: pooled Beta detection
+
+**Idea.** A real link is missed on a given date with some probability.
+Pairs differ in that probability for reasons we do not model, so we let it vary across pairs according to a distribution learned from all site-years at once.
+
+For a pair recorded on $x$ of the $n_k$ dates of site-year $k$,
+
+$$
+\begin{aligned}
+p_{kij} &\sim \text{Beta}(\alpha, \beta) && \text{(chance of missing the link on a date)}\\
+x_{kij} \mid A_{kij} = 1 &\sim \text{Binomial}(n_k,\, 1 - p_{kij}) && \text{(recorded on } x \text{ of } n \text{ dates)}\\
+x_{kij} \mid A_{kij} = 0 &\sim \text{Binomial}(n_k,\, q) .
+\end{aligned}
+$$
+
+We integrate $p_{kij}$ out, so a real link is recorded on $x$ dates with a Beta-binomial probability.
+$\alpha$ and $\beta$ are shared by all 129 site-years, and each site-year has its own latent network and block model.
+
+```{r fig-m1-dag, fig.height = 3.8, fig.width = 9}
+m1_nodes <- tribble(
+  ~id, ~x, ~y, ~label, ~kind,
+  "ab", 0.4, 1.1, "alpha*','~beta", "param",
+  "p", 2.2, 1.1, "p[kij]", "latent",
+  "g", 2.2, 3.0, "g[k]", "latent",
+  "A", 3.8, 3.0, "A[kij]", "latent",
+  "x", 3.8, 1.1, "x[kij]", "observed")
+m1_edges <- tribble(~from, ~to, "ab", "p", "p", "x", "g", "A", "A", "x")
+m1_bands <- tribble(
+  ~xmin, ~xmax, ~ymin, ~ymax, ~label, ~fill,
+  -0.3, 1.1, 0.2, 3.9, "shared", band_shared,
+  1.3, 4.6, 0.2, 3.9, "one per site-year", band_local)
+draw_dag(m1_nodes, m1_edges, m1_bands, title = "Model 1",
+         subtitle = "Each site-year has its own network, and only the detection distribution is shared")
+```
+
+The fitted Beta distribution puts the per-date chance of recording a real link at low values, and a typical link is recorded on about `r sprintf("%.0f%%", 100 * m1[["beta"]] / (m1[["alpha"]] + m1[["beta"]]))` of dates.
+A pair never recorded therefore loses link probability slowly as dates accumulate, and from a prior of 50%, five dates without a record still leave about `r sprintf("%.0f%%", 100 * (function(n) { L1 <- exp(lbeta(m1[["alpha"]] + n, m1[["beta"]]) - lbeta(m1[["alpha"]], m1[["beta"]])); L1 / (L1 + (1 - q)^n) })(5))`.
+
+```{r fig-m1, fig.height = 4}
+dg <- tibble(d = seq(0.001, 0.8, length.out = 400),
+             dens = dbeta(d, m1[["beta"]], m1[["alpha"]]))
+p_beta <- ggplot(dg, aes(d, dens)) +
+  geom_area(fill = "#cce3fd") + geom_line(colour = pal_model[[1]], linewidth = 0.9) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "Chance of recording a real link on one date (1 − p)", y = "Density",
+       title = "Detection varies between pairs",
+       subtitle = sprintf("Beta(α = %.1f, β = %.1f) for the missed rate, posterior median", m1[["alpha"]], m1[["beta"]]))
+never <- expand_grid(n = 1:12, prior = c(0.2, 0.5, 0.8)) |>
+  mutate(L1 = exp(lbeta(m1[["alpha"]] + n, m1[["beta"]]) - lbeta(m1[["alpha"]], m1[["beta"]])),
+         L0 = (1 - q)^n, post = prior * L1 / (prior * L1 + (1 - prior) * L0),
+         prior = factor(sprintf("prior %.1f", prior), levels = sprintf("prior %.1f", c(0.8, 0.5, 0.2))))
+p_never <- ggplot(never, aes(n, post, colour = prior)) +
+  geom_line(linewidth = 0.9) + geom_point(size = 2) +
+  scale_colour_manual(values = c("#0e3d7e", "#338ced", "#84b9f3")) +
+  scale_y_continuous(limits = c(0, 1), labels = scales::percent) +
+  scale_x_continuous(breaks = c(1, 3, 5, 7, 9, 11)) +
+  labs(x = "Sampling dates, pair never recorded", y = "P(real link | never recorded)",
+       title = "Absence of records is weak evidence",
+       subtitle = "Starting from three prior link probabilities")
+p_beta + p_never
+```
+
+**What model 1 leaves out.** Each site-year is analysed on its own, so a pair recorded at one hedgerow tells the model nothing about the same two species at another.
+Every pair also has the same distribution of missed rates, whatever the abundance of its two species on the day.
+
+# Model 2: a shared metaweb
+
+**Idea.** Whether two species *can* interact depends on morphology, flower type and preferences, which do not change between hedgerows.
+We therefore assume one network of possible interactions over all species, the **metaweb** $M$, and let each site-year realise part of it among the species present.
+
+$$
+\begin{aligned}
+M_{ij} &\sim \text{nested SBM over all plants} \times \text{bees} && \text{(can } i \text{ and } j \text{ interact at all?)}\\
+A_{kij} \mid M_{ij} = 1 &\sim \text{Bernoulli}(\rho_k), \quad \text{logit}\, \rho_k = u_k,\; u_k \sim N(\mu, \sigma^2) && \text{(realised in site-year } k\text{?)}\\
+A_{kij} \mid M_{ij} = 0 &= 0\\
+x_{kij} \mid A_{kij} &\quad \text{as model 1.}
+\end{aligned}
+$$
+
+The block model now sits on the metaweb rather than on each site-year, and $u_k$, the logit density of site-year $k$, lets site-years differ in how much of the metaweb they realise.
+
+```{r fig-m2-toy, fig.height = 4.6, fig.width = 10}
+mw_plants <- paste0("P", 1:6); mw_bees <- paste0("B", 1:7)
+mw <- tribble(~plant, ~bee,
+  "P1", "B1", "P1", "B2", "P2", "B1", "P2", "B3", "P3", "B2", "P3", "B4",
+  "P4", "B4", "P4", "B5", "P5", "B5", "P5", "B6", "P6", "B6", "P6", "B7", "P2", "B5")
+sy <- list(
+  `Site-year 1` = list(p = c("P1", "P2", "P3", "P5"), b = c("B1", "B2", "B3", "B5"),
+                       rec = c("P1 B1", "P2 B1", "P3 B2"), real = c("P2 B3", "P2 B5")),
+  `Site-year 2` = list(p = c("P1", "P2", "P4", "P5"), b = c("B1", "B4", "B5", "B6"),
+                       rec = c("P4 B4", "P5 B5", "P2 B5"), real = c("P1 B1", "P5 B6")),
+  `Site-year 3` = list(p = c("P3", "P4", "P6"), b = c("B2", "B4", "B6", "B7"),
+                       rec = c("P6 B7", "P3 B4"), real = c("P4 B4")))
+p_mw <- draw_bip(mw_plants, mw_bees, mutate(mw, status = "Link"),
+                 title = "The metaweb M", subtitle = "Every pair that can interact")
+p_sy <- lapply(names(sy), function(s) {
+  z <- sy[[s]]
+  e <- mw |> filter(plant %in% z$p, bee %in% z$b) |>
+    mutate(key = paste(plant, bee),
+           status = case_when(key %in% z$rec ~ "Recorded", key %in% z$real ~ "Real, not recorded",
+                              TRUE ~ "Metaweb link, not realised here"))
+  draw_bip(z$p, z$b, e, title = s, subtitle = "Species present only", legend = s == "Site-year 3")
+})
+(p_mw | p_sy[[1]]) / (p_sy[[2]] | p_sy[[3]]) + plot_layout(guides = "collect") &
+  theme(legend.position = "bottom")
+```
+
+- **Evidence travels between site-years.** In the toy example, P2–B5 was recorded in site-year 2, so it is a metaweb link, and its absence from the records of site-year 1 reads as a likely miss rather than as a non-interaction.
+- **Repeated absence accumulates.** A pair that co-occurs in many site-years and is never recorded becomes unlikely to be in the metaweb, and it is then ruled out in every site-year at once.
+
+The local links can be summed out, so the metaweb sees one log-likelihood ratio per pair, collected over every site-year where both species occur,
+
+$$
+\ell^{M}_{ij} = \sum_k \log\!\left(\rho_k\, e^{\ell_{kij}} + 1 - \rho_k\right).
+$$
+
+Each site-year in which the pair had a good chance and was not recorded adds a negative term.
+rgraphtool's `llr_block_state()` takes these ratios directly as the measurement model of $M$.
+
+```{r fig-m2-dag, fig.height = 3.8, fig.width = 9.5}
+m2_nodes <- tribble(
+  ~id, ~x, ~y, ~label, ~kind,
+  "g", 0.4, 3.0, "g", "latent",
+  "M", 2.0, 3.0, "M[ij]", "latent",
+  "ab", 0.4, 1.1, "alpha*','~beta", "param",
+  "ms", 2.0, 2.0, "mu*','~sigma", "param",
+  "u", 3.8, 2.0, "u[k]", "latent",
+  "A", 5.2, 3.0, "A[kij]", "latent",
+  "x", 5.2, 1.1, "x[kij]", "observed")
+m2_edges <- tribble(~from, ~to, "g", "M", "M", "A", "ms", "u", "u", "A", "A", "x", "ab", "x")
+m2_bands <- tribble(
+  ~xmin, ~xmax, ~ymin, ~ymax, ~label, ~fill,
+  -0.3, 2.7, 0.2, 3.9, "shared", band_shared,
+  2.9, 6.0, 0.2, 3.9, "one per site-year", band_local)
+draw_dag(m2_nodes, m2_edges, m2_bands, title = "Model 2",
+         subtitle = "The block model and the metaweb are shared, while site-years differ in density")
+```
+
+In the data, the metaweb probability of a never-recorded pair falls with the number of site-years in which its two species co-occur.
+
+```{r fig-m2-real, fig.height = 4}
+mw_real <- bind_rows(
+  read.csv("data/reconstruction_metaweb_beta/metaweb.csv") |> mutate(Model = "2. Metaweb"),
+  read.csv("data/reconstruction_metaweb/metaweb.csv") |> mutate(Model = "3. Metaweb + abundance")) |>
+  filter(n_networks > 0, n_recorded == 0) |>
+  mutate(shared = cut(n_networks, c(0, 1, 2, 4, 8, 16, Inf),
+                      labels = c("1", "2", "3–4", "5–8", "9–16", "> 16"))) |>
+  group_by(Model, shared) |>
+  summarise(prob = mean(prob), pairs = n(), .groups = "drop")
+ggplot(mw_real, aes(shared, prob, colour = Model, group = Model)) +
+  geom_line(linewidth = 0.9) + geom_point(size = 2.4) +
+  scale_colour_manual(values = pal_model) +
+  scale_y_continuous(limits = c(0, 1), labels = scales::percent) +
+  labs(x = "Site-years in which both species occur", y = "Mean P(metaweb link)",
+       title = "Never recorded together, metaweb probability falls with every missed chance",
+       subtitle = "Pairs never recorded in any site-year")
+```
+
+**What model 2 leaves out.** Detection is still the same on every date.
+However, a bee that is not flying on a date cannot be netted, and a plant out of flower receives no visits, so some dates are good chances to record a pair and others are not.
+
+# Model 3: metaweb and abundance-driven detection
+
+**Idea.** The chance of recording a real link on a date depends on how active the two species are that day, and two species whose active seasons never overlap cannot interact, whatever the metaweb allows.
+
+## Step 1: activity of every species on every date
+
+Before fitting the network model, we estimate an **activity** for every species on every sampling date from the netting counts.
+For a bee it is the number of its specimens netted on the date, on all plants, and for a plant it is the number of bees netted on it, i.e. the visits it received.
+We smooth both with the same Poisson-lognormal mixed model, so each species gets a seasonal curve that borrows strength across sites and years,
+
+$$
+\log E[\text{count}_{s,\text{site},\text{date}}] =
+\underbrace{c_0 + c_1\, \text{doy} + c_2\, \text{doy}^2}_{\text{season}}
++ \underbrace{\gamma_s(\text{doy})}_{\text{species' own curve}}
++ \gamma_{\text{site-year}} + \gamma_{s \times \text{site}} + \gamma_{s \times \text{site-year}} .
+$$
+
+where doy is the day of year and the $\gamma$ terms are random effects, the species term including its own quadratic seasonal curve.
+The activity is the fitted expected count, without the observation-level noise.
+
+```{r fig-activity, fig.height = 4.4, fig.width = 10}
+bee_a <- read.csv("data/abundance/bee_activity.csv")
+plant_a <- read.csv("data/abundance/plant_activity.csv")
+ex_sy <- bee_a |> distinct(site_year, Date) |> count(site_year) |>
+  filter(n == max(n)) |> slice(1) |> pull(site_year)
+top3 <- function(d) d |> filter(site_year == ex_sy) |> group_by(species) |>
+  summarise(n = sum(count)) |> slice_max(n, n = 3, with_ties = FALSE) |> pull(species)
+act_ex <- bind_rows(
+  bee_a |> filter(site_year == ex_sy, species %in% top3(bee_a)) |> mutate(side = "Bees"),
+  plant_a |> filter(site_year == ex_sy, species %in% top3(plant_a)) |> mutate(side = "Plants"))
+ggplot(act_ex, aes(doy, colour = species)) +
+  geom_line(aes(y = activity), linewidth = 0.9) +
+  geom_point(aes(y = count), size = 2, alpha = 0.7) +
+  facet_wrap(~side, scales = "free_y") +
+  scale_colour_manual(values = c("#00a087", "#4dbbd5", "#3c5488", "#e64b35", "#f39b7f", "#7e6148") |>
+                        setNames(c(top3(bee_a), top3(plant_a)))) +
+  labs(x = "Day of year", y = "Specimens netted (points) and activity (lines)",
+       title = sprintf("Activity through the season, %s", ex_sy),
+       subtitle = "The three most netted bees and plants, with lines for the smoothed activities") +
+  theme(legend.position = "right")
+```
+
+## Step 2: co-occurrence decides whether a link is possible locally
+
+We turn the activity profiles of plant *i* and bee *j* over the dates of site-year *k* into proportions $a_t$ and $b_t$, and define their **overlap** as the Bhattacharyya coefficient
+
+$$
+O_{kij} = \sum_t \sqrt{a_t\, b_t}\,, \qquad 0 \le O \le 1 .
+$$
+
+$O = 1$ means identical timing and $O = 0$ means the two were never active on the same date.
+The probability that a metaweb pair is a local link then depends on the overlap,
+
+$$
+\text{logit}\, \rho_{kij} = u_k + r_1 \log O_{kij} .
+$$
+
+```{r fig-overlap, fig.height = 4.2, fig.width = 10}
+days <- seq(100, 250, by = 15)
+prof <- function(mu, sd) { a <- dnorm(days, mu, sd); a / sum(a) }
+bc <- function(a, b) sum(sqrt(a * b))
+ov <- bind_rows(
+  tibble(doy = days, Plant = prof(150, 20), Bee = prof(160, 25), case = "Same season"),
+  tibble(doy = days, Plant = prof(130, 15), Bee = prof(220, 15), case = "Different seasons")) |>
+  group_by(case) |> mutate(O = bc(Plant, Bee)) |> ungroup() |>
+  mutate(case = sprintf("%s: O = %.2f", case, O)) |>
+  pivot_longer(c(Plant, Bee), names_to = "species", values_to = "share")
+p_ov <- ggplot(ov, aes(doy, share, colour = species)) +
+  geom_line(linewidth = 0.9) + geom_point(size = 1.8) +
+  facet_wrap(~case, ncol = 1) +
+  scale_colour_manual(values = pal_side) +
+  labs(x = "Day of year (sampling dates)", y = "Share of activity",
+       title = "Overlap of two activity profiles")
+rho_c <- tibble(O = exp(seq(log(0.01), 0, length.out = 200)),
+                rho = plogis(m3[["mu"]] + m3[["r1"]] * log(O)))
+p_rho <- ggplot(rho_c, aes(O, rho)) +
+  geom_line(colour = pal_model[[3]], linewidth = 1) +
+  scale_x_log10() + scale_y_continuous(limits = c(0, 1), labels = scales::percent) +
+  labs(x = "Overlap O (log scale)", y = "P(local link | metaweb link)",
+       title = "Little overlap, little chance of a link",
+       subtitle = sprintf("Model 3: average site-year, r1 = %.1f", m3[["r1"]]))
+p_ov + p_rho + plot_layout(widths = c(1.2, 1))
+```
+
+## Step 3: detection follows activity
+
+A real link is recorded on date $t$ with probability
+
+$$
+d_{kijt} = 1 - e^{-\lambda_{kijt}}, \qquad
+\log \lambda_{kijt} = b_0 + b_1\, z(\log \text{bee activity}_{jt}) + b_2\, z(\log \text{plant activity}_{it}),
+$$
+
+where $z(\cdot)$ centres the log activities on their mean over all pair-dates.
+$\lambda$ is the rate at which the pair yields specimens while we net, so the chance of at least one specimen is $1 - e^{-\lambda}$.
+$b_1$ and $b_2$ are elasticities, i.e. doubling a bee's activity multiplies its recording rate by $2^{b_1}$.
+Detection now differs between dates.
+Model 3 drops the Beta distribution of model 1, so pairs differ only through the activities of their species and not through a free rate per pair.
+
+```{r fig-detection, fig.height = 4}
+rel <- exp(seq(log(0.05), log(20), length.out = 200))
+det_c <- expand_grid(bee = rel, plant = c(0.2, 1, 5)) |>
+  mutate(d = 1 - exp(-exp(m3[["b0"]] + m3[["b1"]] * log(bee) + m3[["b2"]] * log(plant))),
+         plant = factor(sprintf("plant activity × %s", plant), levels = sprintf("plant activity × %s", c(5, 1, 0.2))))
+ggplot(det_c, aes(bee, d, colour = plant)) +
+  geom_line(linewidth = 1) +
+  scale_x_log10(breaks = c(0.1, 0.3, 1, 3, 10), labels = function(x) paste0("× ", x)) +
+  scale_y_continuous(labels = scales::percent) +
+  scale_colour_manual(values = c("#0e3d7e", "#338ced", "#84b9f3")) +
+  labs(x = "Bee activity, relative to a typical pair-date", y = "P(record on the date | real link)",
+       title = "Active species are recorded more often",
+       subtitle = sprintf("Model 3 posterior medians: b0 = %.2f, b1 = %.2f, b2 = %.2f",
+                          m3[["b0"]], m3[["b1"]], m3[["b2"]]))
+```
+
+For one recorded pair through a season, the detection probability rises and falls with the two activities, and the records fall on the dates with high detection.
+
+```{r fig-season, fig.height = 4.6}
+dd3 <- readRDS("data/reconstruction_metaweb/dyad_dates.rds")
+ex_pair <- dd3 |> filter(site_year == ex_sy) |>
+  mutate(d = 1 - exp(-exp(m3[["b0"]] + m3[["b1"]] * za + m3[["b2"]] * zb))) |>
+  group_by(plant, pollinator) |>
+  filter(sum(det) >= 2, sum(det) <= n() - 2) |>
+  summarise(gap = mean(d[det == 1]) - mean(d[det == 0]), .groups = "drop") |>
+  slice_max(gap, n = 1, with_ties = FALSE)
+season <- dd3 |> semi_join(ex_pair, by = c("plant", "pollinator")) |> filter(site_year == ex_sy) |>
+  mutate(doy = as.integer(format(as.Date(Date), "%j")),
+         d = 1 - exp(-exp(m3[["b0"]] + m3[["b1"]] * za + m3[["b2"]] * zb)))
+p_act <- season |>
+  transmute(doy, Bee = bee_act / max(bee_act), Plant = plant_act / max(plant_act)) |>
+  pivot_longer(-doy) |>
+  ggplot(aes(doy, value, colour = name)) + geom_line(linewidth = 0.9) + geom_point(size = 2) +
+  scale_colour_manual(values = pal_side) +
+  labs(x = NULL, y = "Activity (share of peak)",
+       title = sprintf("%s × %s, %s", ex_pair$pollinator, ex_pair$plant, ex_sy))
+p_det <- ggplot(season, aes(doy, d)) +
+  geom_col(aes(fill = factor(det)), width = 4) +
+  scale_fill_manual(values = c(`0` = "#cce3fd", `1` = "#1b64be"),
+                    labels = c("not recorded", "recorded")) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Day of year", y = "P(record | real link)",
+       subtitle = "Bars: model 3's detection probability on each date, coloured by what happened")
+p_act / p_det + plot_layout(heights = c(1, 1))
+```
+
+```{r fig-m3-dag, fig.height = 4.6, fig.width = 10}
+m3_nodes <- tribble(
+  ~id, ~x, ~y, ~label, ~kind,
+  "g", 0.4, 3.6, "g", "latent",
+  "M", 2.0, 3.6, "M[ij]", "latent",
+  "r1", 1.2, 2.75, "r[1]", "param",
+  "ms", 0.4, 2.0, "mu*','~sigma", "param",
+  "b", 1.2, 0.7, "b[0]*','~b[1]*','~b[2]", "param",
+  "u", 3.5, 2.0, "u[k]", "latent",
+  "A", 4.8, 3.6, "A[kij]", "latent",
+  "O", 6.3, 2.15, "O[kij]", "input",
+  "x", 4.8, 0.7, "x[kijt]", "observed",
+  "a", 7.8, 0.7, "a[it]*','~a[jt]", "input")
+m3_edges <- tribble(~from, ~to, "g", "M", "M", "A", "ms", "u", "u", "A", "r1", "A", "O", "A",
+                    "A", "x", "b", "x", "a", "x", "a", "O")
+m3_bands <- tribble(
+  ~xmin, ~xmax, ~ymin, ~ymax, ~label, ~fill,
+  -0.3, 2.7, 0.15, 4.5, "shared", band_shared,
+  2.9, 8.6, 0.15, 4.5, "one per site-year", band_local)
+draw_dag(m3_nodes, m3_edges, m3_bands, title = "Model 3",
+         subtitle = "Activities (estimated beforehand) set both co-occurrence and detection on each date")
+```
+
+**What model 3 leaves out.** Given the activities, every link of a species pair is recorded at the same rate.
+However, some pairs interact much more than others, e.g. a bee may forage on one plant and visit another only in passing.
+A binary link also discards the specimen counts per date, which say *how much* a pair interacts.
+
+# Model 4: interaction rates
+
+**Idea.** We give each species pair its own strength and fit the number of specimens netted per date instead of recorded or not recorded.
+The latent network then becomes **weighted**, with a rate on every link.
+
+$$
+\begin{aligned}
+n_{kijt} \mid A_{kij} = 1 &\sim \text{NegBin}\big(\text{mean } \lambda_{kijt},\ \text{shape } \phi\big)\\
+\log \lambda_{kijt} &= b_0 + b_1\, z(\log \text{bee activity}_{jt}) + b_2\, z(\log \text{plant activity}_{it}) + \tau\, \eta_{ij}\\
+\eta_{ij} &\sim N(0, 1) && \text{(pair strength, shared by all site-years)}\\
+n_{kijt} \mid A_{kij} = 0 &\sim \text{Poisson}(q) .
+\end{aligned}
+$$
+
+Here $\tau$ is the standard deviation of pair strengths on the log-rate scale and $\phi$ is the negative binomial shape.
+The metaweb, co-occurrence and density are those of model 3.
+
+**Why negative binomial?** Specimens of a pair arrive in bursts, many on one date and none on the next, and vary more than a Poisson count allows.
+The shape $\phi$ measures that excess, and the fitted $\phi \approx$ `r sprintf("%.2f", m4[["phi"]])` is small.
+A date with no record is therefore likely even for a link with a sizeable mean.
+
+```{r fig-nb, fig.height = 4}
+nb <- expand_grid(n = 0:8, mean = c(0.5, 2)) |>
+  mutate(`Negative binomial` = dnbinom(n, size = m4[["phi"]], mu = mean),
+         Poisson = dpois(n, mean)) |>
+  pivot_longer(c(`Negative binomial`, Poisson), names_to = "dist", values_to = "p") |>
+  mutate(mean = sprintf("mean %.1f specimens per date", mean))
+ggplot(nb, aes(n, p, fill = dist)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.75) +
+  facet_wrap(~mean) +
+  scale_fill_manual(values = c(`Negative binomial` = pal_model[[4]], Poisson = "#b3b3b3")) +
+  scale_x_continuous(breaks = 0:8) +
+  labs(x = "Specimens of the pair netted on a date", y = "Probability",
+       title = "Bursty counts",
+       subtitle = sprintf("Same mean, negative binomial with the fitted shape φ = %.2f", m4[["phi"]]))
+```
+
+**Summing out the pair strength.** We do not sample $\eta_{ij}$ pair by pair.
+Instead, its normal distribution is replaced by 15 weighted points (Gauss–Hermite nodes), and every likelihood becomes a weighted sum over them,
+
+$$
+P(\text{counts of } ij \mid \text{link}) = \sum_{g=1}^{15} w_g\, P(\text{counts of } ij \mid \eta_{ij} = x_g) .
+$$
+
+where $x_g$ and $w_g$ are the nodes and their weights.
+The sum keeps the metaweb update as simple as in model 3, with one log-likelihood ratio per pair, at the cost of about twice the computing time per iteration.
+
+```{r fig-gh, fig.height = 3.6}
+gh <- (function(n) {
+  J <- matrix(0, n, n); off <- sqrt(seq_len(n - 1L))
+  J[cbind(seq_len(n - 1L), 2:n)] <- off; J[cbind(2:n, seq_len(n - 1L))] <- off
+  e <- eigen(J, symmetric = TRUE); o <- order(e$values)
+  tibble(x = e$values[o], w = e$vectors[1L, o]^2)
+})(15)
+p_gh <- ggplot() +
+  geom_area(data = tibble(x = seq(-4, 4, length.out = 300), y = dnorm(x)), aes(x, y),
+            fill = "#eaf2fc") +
+  geom_segment(data = gh, aes(x, 0, xend = x, yend = w), colour = pal_model[[4]], linewidth = 0.8) +
+  geom_point(data = gh, aes(x, w), colour = pal_model[[4]], size = 2.2) +
+  coord_cartesian(xlim = c(-4.2, 4.2)) +
+  labs(x = "Pair strength η", y = "Weight",
+       title = "15 nodes stand in for the normal distribution",
+       subtitle = "Shaded area is the N(0, 1) density, lollipops are the node weights")
+p_mult <- tibble(eta = seq(-2.5, 2.5, length.out = 200), mult = exp(m4[["tau"]] * eta)) |>
+  ggplot(aes(eta, mult)) + geom_line(colour = pal_model[[4]], linewidth = 1) +
+  geom_hline(yintercept = 1, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  scale_y_log10(breaks = c(0.1, 0.3, 1, 3, 10)) +
+  labs(x = "Pair strength η (standard deviations)", y = "Rate multiplier exp(τη)",
+       title = "What a strength means",
+       subtitle = sprintf("τ = %.2f: one SD multiplies the rate by %.1f", m4[["tau"]], exp(m4[["tau"]])))
+p_gh + p_mult
+```
+
+```{r fig-m4-dag, fig.height = 4.6, fig.width = 10}
+m4_nodes <- tribble(
+  ~id, ~x, ~y, ~label, ~kind,
+  "g", 0.4, 3.6, "g", "latent",
+  "M", 2.0, 3.6, "M[ij]", "latent",
+  "r1", 1.2, 2.75, "r[1]", "param",
+  "ms", 0.4, 2.0, "mu*','~sigma", "param",
+  "tau", 0.4, 0.75, "tau", "param",
+  "eta", 2.0, 1.25, "eta[ij]", "latent",
+  "b", 1.2, 0.3, "b*','~phi", "param",
+  "u", 3.5, 2.0, "u[k]", "latent",
+  "A", 4.8, 3.6, "A[kij]", "latent",
+  "O", 6.3, 2.15, "O[kij]", "input",
+  "n", 4.8, 0.7, "n[kijt]", "observed",
+  "a", 7.8, 0.7, "a[it]*','~a[jt]", "input")
+m4_edges <- tribble(~from, ~to, "g", "M", "M", "A", "ms", "u", "u", "A", "r1", "A", "O", "A",
+                    "A", "n", "b", "n", "a", "n", "a", "O", "tau", "eta", "eta", "n")
+draw_dag(m4_nodes, m4_edges, m3_bands, title = "Model 4",
+         subtitle = "Model 3 plus a strength per species pair, fitted to specimen counts")
+```
+
+Model 4 yields a weighted network for every site-year, the expected number of specimens per sampling date for each pair, $E[A_{kij}\, \bar\lambda_{kij}]$, averaged over the posterior.
+In the toy example the strong links are the recorded ones, and the links we missed carry little weight.
+
+```{r fig-m4-toy, fig.height = 3.8, fig.width = 10}
+toy_w <- toy |> mutate(status = if_else(recorded, "Recorded", "Real, not recorded"))
+p_tw <- rgt_weighted(toy_plants, toy_bees, toy, title = "A weighted latent network",
+                     subtitle = "Colour and width: interaction rate")
+p_ts <- draw_bip(toy_plants, toy_bees, toy_w, weighted = TRUE, legend = TRUE,
+                 title = "Which of them we recorded", subtitle = "The missed links are the weak ones")
+p_tw + p_ts
+```
+
+The real data show the same pattern in one site-year drawn on one colour scale, where the inferred but unrecorded links outnumber the recorded ones and are much weaker.
+
+```{r fig-m4-real, fig.height = 5, fig.width = 11}
+m4p <- read.csv("data/reconstruction_metaweb_count/pairs.csv")
+m4_sy <- m4p |> group_by(site_year) |>
+  summarise(n_sp = n_distinct(plant) + n_distinct(pollinator), rec = sum(n_detected > 0), .groups = "drop") |>
+  filter(n_sp >= 14, n_sp <= 20, rec >= 12) |> slice_max(rec, n = 1, with_ties = FALSE) |> pull(site_year)
+w_ex <- m4p |> filter(site_year == m4_sy, prob > 0.5) |>
+  transmute(plant, bee = pollinator, w = rate / prob, rec = n_detected > 0)
+ord_p <- w_ex |> group_by(plant) |> summarise(r = sum(w)) |> arrange(-r) |> pull(plant)
+ord_b <- w_ex |> group_by(bee) |> summarise(r = sum(w)) |> arrange(-r) |> pull(bee)
+w_lim <- c(0.01, max(w_ex$w))
+p_rec <- rgt_weighted(ord_p, ord_b, filter(w_ex, rec), labels = FALSE, limits = w_lim, log_scale = TRUE,
+                      title = sprintf("%s: recorded links", m4_sy),
+                      subtitle = sprintf("%d links", sum(w_ex$rec)))
+p_inf <- rgt_weighted(ord_p, ord_b, filter(w_ex, !rec), labels = FALSE, limits = w_lim, log_scale = TRUE,
+                      title = "Inferred, never recorded",
+                      subtitle = sprintf("%d links with P(link) > 0.5", sum(!w_ex$rec)))
+p_rec + p_inf + plot_layout(guides = "collect") +
+  plot_annotation(caption = "Expected specimens per sampling date given the link (log colour scale), with species ordered by total rate") &
+  theme(legend.position = "right")
+```
+
+# Fitting: one sampler for all four
+
+We fit every model with the same kind of blocked Gibbs sampler, in which each block of unknowns is updated given the current values of the others and the cycle repeats tens of thousands of times.
+rgraphtool updates the metaweb (or, in model 1, each site-year's network) from the log-likelihood ratios, and the remaining blocks are small enough to update in R.
+
+```{r fig-sampler, fig.height = 4.6, fig.width = 8}
+st <- tibble(i = 1:4, ang = pi / 2 - (i - 1) * pi / 2,
+             x = 2.2 * cos(ang), y = 1.6 * sin(ang),
+             label = c("1. Metaweb M and its groups\n(rgraphtool, from the\nlog-likelihood ratios)",
+                       "2. Local links A\n(one Bernoulli draw per pair)",
+                       "3. Detection: b0, b1, b2\n(model 4: also τ, φ, η)\n(model 1–2: α, β)",
+                       "4. Density: u_k, μ, σ\n(models 3–4: also r1)"))
+arcs <- bind_rows(lapply(1:4, function(i) {
+  a <- seq(st$ang[i] - 0.5, st$ang[i] - pi / 2 + 0.5, length.out = 40)
+  tibble(arc = i, x = 2.2 * cos(a), y = 1.6 * sin(a))
+}))
+ggplot() +
+  geom_path(data = arcs, aes(x, y, group = arc), colour = ink_2, linewidth = 0.6,
+            arrow = arrow(length = unit(2.6, "mm"), type = "closed")) +
+  geom_label(data = st, aes(x, y, label = label), size = 3.3, colour = ink, fill = "white",
+             label.size = 0.4, label.padding = unit(0.4, "lines"), lineheight = 0.95) +
+  annotate("text", x = 0, y = 0, label = "repeat\n40,000×", colour = ink_2, size = 3.6, lineheight = 0.9) +
+  coord_equal(xlim = c(-3.5, 3.5), ylim = c(-2.3, 2.3)) +
+  labs(title = "One iteration of the sampler") +
+  theme_void() + theme(plot.title = element_text(colour = ink, face = "bold", size = 12))
+```
+
+The local links are summed out when the metaweb is updated and drawn afterwards.
+The link probabilities we report average the closed-form link probabilities over those draws (Rao–Blackwellisation), which gives less noisy estimates than counting how often each link was present.
+
+# Recap: four nested models
+
+Each model keeps everything of the one before and adds one assumption.
+
+| | 1. Pooled Beta | 2. Metaweb | 3. Metaweb + abundance | 4. Interaction rates |
+|---|:-:|:-:|:-:|:-:|
+| Latent network per site-year, block-model prior | ✓ | ✓ | ✓ | ✓ |
+| Rare false records ($q = 10^{-4}$ per date) | ✓ | ✓ | ✓ | ✓ |
+| Detection varies between pairs | Beta, at random | Beta, at random | through activities | activities and pair strength |
+| Detection varies between dates | | | ✓ | ✓ |
+| One metaweb shared by all site-years | | ✓ | ✓ | ✓ |
+| Site-years differ in density ($u_k$) | | ✓ | ✓ | ✓ |
+| Co-occurrence required for a local link | | | ✓ | ✓ |
+| Data per pair and date | recorded or not | recorded or not | recorded or not | number of specimens |
+| Output | P(link) | P(link) | P(link) | P(link) and rate |
+
+```{r fig-recap, fig.height = 3.6, fig.width = 10}
+recap <- tribble(
+  ~Model, ~shared, ~adds,
+  "1. Pooled Beta", "α, β", "networks seen through a pooled detection rate",
+  "2. Metaweb", "+ metaweb M, μ, σ", "possible interactions shared by all site-years",
+  "3. Metaweb + abundance", "+ b0, b1, b2, r1", "detection and co-occurrence from activities",
+  "4. Interaction rates", "+ τ, η, φ", "a rate for each pair, fitted to counts") |>
+  mutate(Model = factor(Model, levels = rev(names(pal_model))), i = as.integer(Model))
+ggplot(recap, aes(y = i)) +
+  geom_rect(aes(xmin = 0, xmax = 1.2 + 0.9 * (5 - i), ymin = i - 0.38, ymax = i + 0.38, fill = Model)) +
+  geom_text(aes(x = 0.1, label = Model), hjust = 0, colour = "white", fontface = "bold", size = 3.6) +
+  geom_text(aes(x = 1.2 + 0.9 * (5 - i) + 0.12, label = paste0(adds, "   [shared: ", shared, "]")),
+            hjust = 0, colour = ink, size = 3.3) +
+  scale_fill_manual(values = pal_model, guide = "none") +
+  coord_cartesian(xlim = c(0, 11)) +
+  labs(title = "Each model adds one idea", subtitle = "Bar length: how much of the structure is modelled") +
+  theme_void() +
+  theme(plot.title = element_text(colour = ink, face = "bold", size = 12),
+        plot.subtitle = element_text(colour = ink_2, size = 9.5))
+```
+
+The results report, `reports/latent_networks.Rmd`, scores each step on held-out sampling dates and discusses how dense the latent networks are and what that means for the assembly question.

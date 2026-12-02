@@ -11,21 +11,22 @@
 #     posterior draws of (alpha, beta);
 #   - abundance and metaweb models: 1 - exp(-exp(b0 + b1 za + b2 zb)) with the
 #     activities predicted for the held-out date, averaged over draws of b;
-#   - metaweb + floral (the main model 3): as the metaweb model, with the plant
+#   - metaweb (model 3): plant activity from visitation alone;
+#   - metaweb + floral (variant 3a): as the metaweb model, with the plant
 #     activity that uses bloom presence from the floral survey of the held-out
 #     date (ECO_FLORAL=1);
 #   - metaweb + pair effect: averaged over stored posterior states of P(link),
 #     the pair's strength and b (R/reconstruct_metaweb_pair.R); also with
 #     bloom presence (ECO_FLORAL=1), and the weighted model fitted to specimen
-#     counts (ECO_COUNTS=1), whose detection is 1 - (phi / (phi + lambda))^phi;
+#     counts (ECO_COUNTS=1, model 4; with bloom, variant 4a), whose detection
+#     is 1 - (phi / (phi + lambda))^phi;
 #   - metaweb + date effect: the held-out date's effect is unknown, so
 #     detection is averaged over delta ~ N(0, omega^2) (Gauss-Hermite) and
 #     draws of (b, omega) (R/reconstruct_metaweb_date.R);
 #   - metaweb + pooled Beta: as the pooled Beta, with its own (alpha, beta)
 #     and link probabilities (R/reconstruct_metaweb_beta.R);
 #   - "recorded only": P(link) = 1 for pairs recorded on the other dates and 0
-#     otherwise (the observed network), with model 3's detection (metaweb +
-#     floral; the abundance model's if model 3 has not been fitted);
+#     otherwise (the observed network), with model 3's detection;
 #     "recorded only + date" the same with the date-effect model's detection.
 # P(link) and the detection draws are combined as posterior means, ignoring
 # their posterior correlation.
@@ -191,12 +192,14 @@ pair_dir <- "data/reconstruction_metaweb_pair_holdout"
 pair_rec <- pair_pred(pair_dir)
 pf_dir <- "data/reconstruction_metaweb_pair_floral_holdout"
 cf_dir <- "data/reconstruction_metaweb_count_floral_holdout"
+cn_dir <- "data/reconstruction_metaweb_count_holdout"
+cn_rec <- pair_pred(cn_dir)
 pf_rec <- if (file.exists(file.path(pf_dir, "pairs.csv"))) with(z_floral(pf_dir), pair_pred(pf_dir, za, zb))
 cf_rec <- if (file.exists(file.path(cf_dir, "pairs.csv"))) with(z_floral(cf_dir), pair_pred(cf_dir, za, zb))
 
 preds <- bind_rows(
   mutate(base, model = "Recorded only", p_pre = NA_real_, p_link = as.numeric(n_detected > 0),
-         p_det = if (is.null(d_fl)) d_ab else d_fl),
+         p_det = d_mw),
   mutate(base, model = "Pooled Beta", p_link = prob_of("data/reconstruction_pooled_holdout"), p_det = det_beta),
   mutate(base, model = "Abundance", p_link = prob_of("data/reconstruction_abundance_holdout"), p_det = d_ab),
   if (!is.null(d_fl)) mutate(base, model = "Metaweb + floral", p_pre = NA_real_,
@@ -208,6 +211,8 @@ preds <- bind_rows(
                                p_det = NA_real_, p_pre = pf_rec),
   if (!is.null(cf_rec)) mutate(base, model = "Metaweb + floral + counts", p_link = prob_of(cf_dir),
                                p_det = NA_real_, p_pre = cf_rec),
+  if (!is.null(cn_rec)) mutate(base, model = "Metaweb + counts", p_link = prob_of(cn_dir),
+                               p_det = NA_real_, p_pre = cn_rec),
   if (!is.null(d_mb)) mutate(base, model = "Metaweb Beta", p_pre = NA_real_,
                              p_link = prob_of(mb_dir), p_det = d_mb),
   if (!is.null(d_dt)) mutate(base, model = "Recorded only + date", p_pre = NA_real_,
@@ -219,8 +224,8 @@ preds <- bind_rows(
          pair_class = if_else(n_detected > 0, "Recorded before", "Not recorded before"),
          model = factor(model, levels = c("Recorded only", "Recorded only + date", "Pooled Beta",
                                           "Metaweb Beta", "Abundance", "Metaweb", "Metaweb + floral",
-                                          "Metaweb + pair", "Metaweb + floral + pair",
-                                          "Metaweb + floral + counts",
+                                          "Metaweb + pair", "Metaweb + counts",
+                                          "Metaweb + floral + pair", "Metaweb + floral + counts",
                                           "Metaweb + date")))
 stopifnot(!anyNA(preds$p_rec))
 

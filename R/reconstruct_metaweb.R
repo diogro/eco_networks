@@ -39,7 +39,7 @@
 # ECO_HOLDOUT=1: without the held-out dates (R/holdout.R), into
 #   data/reconstruction_metaweb_holdout/.
 # ECO_FLORAL=1: plant activity with the floral surveys (R/abundance.R), into
-#   data/reconstruction_metaweb_floral/ (the main detection model).
+#   data/reconstruction_metaweb_floral/ (variant 3a; model 3 is without).
 # ECO_ITER_SCALE=k: k times the default burn-in and sampling iterations.
 
 suppressPackageStartupMessages({

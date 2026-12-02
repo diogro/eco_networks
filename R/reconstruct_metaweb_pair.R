@@ -22,7 +22,7 @@
 #   `store_every` kept iterations the state is stored (P(A = 1 | eta), eta,
 #   theta) for predictions on held-out dates (R/holdout_check.R).
 #
-# Weighted version (ECO_COUNTS=1): the number of specimens of the pair netted
+# Weighted version (ECO_COUNTS=1; model 4 of the report): the number of specimens of the pair netted
 #   on a date, n_kijt, instead of recorded / not recorded. Given a local link,
 #     n_kijt ~ NegBin(mean lambda_kijt, shape phi),
 #   lambda_kijt as above, so a date with no record has probability

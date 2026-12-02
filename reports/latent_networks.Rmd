@@ -36,8 +36,8 @@ pal_model <- c(`Observed network` = "#8c8c8c", `1. Pooled Beta` = "#257de0",
                `4. Interaction rates` = "#7a3e00")
 # held-out labels (R/holdout_check.R) of the four models and the observed network
 ho_lab <- c(`Recorded only` = "Observed network", `Pooled Beta` = "1. Pooled Beta",
-            `Metaweb Beta` = "2. Metaweb", `Metaweb + floral` = "3. Metaweb + abundance",
-            `Metaweb + floral + counts` = "4. Interaction rates")
+            `Metaweb Beta` = "2. Metaweb", `Metaweb` = "3. Metaweb + abundance",
+            `Metaweb + counts` = "4. Interaction rates")
 ink <- "#191919"; ink_2 <- "#666666"; grid_col <- "#e6e6e6"
 
 theme_report <- function(base_size = 11) {
@@ -79,17 +79,17 @@ sm_ratio <- function(dir) {
     conn = sum(n$links_expected) / sum(n$n_pairs))
 }
 sm <- sapply(c(m1 = "reconstruction_pooled", m2 = "reconstruction_metaweb_beta",
-               m3 = "reconstruction_metaweb_floral"), sm_ratio)
+               m3 = "reconstruction_metaweb"), sm_ratio)
 sm_ho <- read.csv("data/holdout_check/summary.csv")
 sm_get <- function(m, cls, what = "predicted") sm_ho[[what]][sm_ho$model == m & sm_ho$pair_class == cls]
 # held-out scores given both species were netted on the date (section 8)
 sc_ho <- read.csv("data/holdout_check/summary_conditional.csv")
 sc_get <- function(m, cls, what = "predicted") sc_ho[[what]][sc_ho$model == m & sc_ho$pair_class == cls]
-sm_b <- read.csv("data/reconstruction_metaweb_floral/params.csv") |> filter(kept) |>
+sm_b <- read.csv("data/reconstruction_metaweb/params.csv") |> filter(kept) |>
   summarise(b1 = median(b1), b2 = median(b2))
 sm_bloom <- readRDS("data/abundance_floral/fits.rds")$plant$fixef[["fl_in"]]
-sm_m4_par <- read.csv("data/reconstruction_metaweb_count_floral/params.csv") |> filter(kept)
-sm_m4 <- read.csv("data/reconstruction_metaweb_count_floral/pairs.csv") |>
+sm_m4_par <- read.csv("data/reconstruction_metaweb_count/params.csv") |> filter(kept)
+sm_m4 <- read.csv("data/reconstruction_metaweb_count/pairs.csv") |>
   group_by(recorded = if_else(n_detected > 0, "Recorded", "Not recorded")) |>
   summarise(links = sum(prob), rate = sum(rate), .groups = "drop") |>
   mutate(links_share = links / sum(links), rate_share = rate / sum(rate))
@@ -101,7 +101,7 @@ latent plant–pollinator network, using the sampling dates within a year as
 repeated measurements. Four models are fitted, each adding one thing to the
 one before (section 2): a detection rate shared by all pairs (model 1), a
 metaweb shared by all site-years (model 2), detection driven by the
-activity of the bee and the bloom of the plant on each date (model 3), and
+activity of the bee and of the plant on each date (model 3), and
 interaction rates that differ between species pairs, fitted to specimen
 counts, which gives a weighted latent network (model 4). Each is tested by
 refitting without one sampling date per site-year and predicting that
@@ -119,22 +119,24 @@ date's records, given the species that were netted on it (section 8).
   whose plant or bee did not turn up.
 - **Given the species, detection driven by activity gets the numbers
   right.** Model 3 predicts
-  `r sprintf("%.0f", sc_get("Metaweb + floral", "Not recorded before"))` new records against
-  `r sc_get("Metaweb + floral", "Not recorded before", "recorded")` actual. Models 1 and 2
+  `r sprintf("%.0f", sc_get("Metaweb", "Not recorded before"))` new records against
+  `r sc_get("Metaweb", "Not recorded before", "recorded")` actual. Models 1 and 2
   predict `r sprintf("%.0f", sc_get("Pooled Beta", "Not recorded before"))`, because their
   detection is the same on every date. The log score per pair improves at
   each step: `r sprintf("%.3f", sc_get("Pooled Beta", "All pairs", "log_score"))`,
   `r sprintf("%.3f", sc_get("Metaweb Beta", "All pairs", "log_score"))`,
-  `r sprintf("%.3f", sc_get("Metaweb + floral", "All pairs", "log_score"))` and
-  `r sprintf("%.3f", sc_get("Metaweb + floral + counts", "All pairs", "log_score"))` for
+  `r sprintf("%.3f", sc_get("Metaweb", "All pairs", "log_score"))` and
+  `r sprintf("%.3f", sc_get("Metaweb + counts", "All pairs", "log_score"))` for
   models 1–4 (observed network:
   `r sprintf("%.3f", sc_get("Recorded only", "All pairs", "log_score"))`).
-- **Detection depends strongly on abundance.** Doubling a bee's activity
-  multiplies its recording rate by about `r sprintf("%.1f", 2^sm_b$b1)`, and a
-  plant flowering in the survey quadrats is netted far more often than the
-  same plant out of them (sections 5–6). Bloom helps predict *which plants*
-  are netted on a date. Given that the plant was netted, it does not help
-  predict its links (section 10).
+- **Detection depends strongly on activity.** Doubling a bee's activity
+  multiplies its recording rate by about `r sprintf("%.1f", 2^sm_b$b1)`, and
+  doubling the visits a plant receives multiplies it by about
+  `r sprintf("%.1f", 2^sm_b$b2)` (sections 5–6). Given the species, this is the
+  largest single gain of any model step. The floral survey helps predict
+  *which plants* are netted on a date, but not their links once the plant
+  is known to have been netted, so models 3 and 4 do not use it (sections
+  5 and 10).
 - **The latent networks are dense, and the data support it.** Model 3
   infers `r sprintf("%.1f", sm["ratio", "m3"])`× the recorded links
   (connectance `r sprintf("%.0f%%", 100 * sm["conn", "m3"])` among recorded species).
@@ -213,7 +215,7 @@ between site-years. Each adds one thing to the one before:
 |---|---|---|---|
 | 1. Pooled Beta | missed rate *p* ~ Beta(α, β) per pair | α, β | 3 |
 | 2. Metaweb | as 1 | + which pairs can interact; density hyperparameters | 4 |
-| 3. Metaweb + abundance | rises with the bee's activity and the plant's activity (which includes its bloom in the floral survey); a local link also needs the two species to be active at the same time | + detection coefficients | 5–6 |
+| 3. Metaweb + abundance | rises with the bee's activity and the plant's activity (visits it received); a local link also needs the two species to be active at the same time | + detection coefficients | 5–6 |
 | 4. Interaction rates | as 3, times a strength per species pair, fitted to the number of specimens netted per date: a weighted latent network | + pair strengths | 9 |
 
 Two checks run across the models: how the gap between inferred and recorded
@@ -740,11 +742,14 @@ uses one activity per species and date on each side:
 - **Bees:** the number of specimens of a species netted on a sampling date
   (on all plants). Netting was standardised, so this measures how active the
   species was on flowers that day.
-- **Plants:** the number of bee specimens netted on the plant on the date,
-  with the floral survey of that date as a covariate: whether the plant was
-  flowering in at least one quadrat. Visitation mixes flower abundance with
-  attractiveness and comes from the same records as the links, so it is
-  partly circular. The survey is independent of the netting.
+- **Plants:** the number of bee specimens netted on the plant on the date.
+  Visitation mixes flower abundance with attractiveness and comes from the
+  same records as the links, so it is partly circular. We also tried the
+  floral survey of the date, which is independent of the netting, as a
+  covariate: whether the plant was flowering in at least one quadrat. It
+  helps predict which plants are netted, but not their links once the plant
+  is known to have been netted (section 10), so models 3 and 4 use
+  visitation alone. The survey stays in variants 3a, 3e and 4a.
 
 **The protocol.** On each visit one person netted for 60 minutes of search
 time, with the timer stopped while a specimen was handled, walking the whole
@@ -763,12 +768,14 @@ site was sampled, zeros included (`R/abundance.R`):
 
 `count ~ doy + doy² + (1 + doy + doy² | species) + (1 | site-year) + (1 | species:site) + (1 | species:site-year) + (1 | observation)`
 
-The plant model adds two fixed effects (`ECO_FLORAL=1`): the plant was in
-bloom (in at least one quadrat), and the date has no survey. The
-**activity** of a species on a date is the model's expected count, without
-the observation-level noise, so it borrows strength across dates, sites and
-years instead of being the raw count. On a date left out of the fit (section
-8) the activity still uses that date's survey.
+With the survey (`ECO_FLORAL=1`), the plant model adds two fixed effects:
+the plant was in bloom (in at least one quadrat), and the date has no
+survey. The **activity** of a species on a date is the model's expected
+count, without the observation-level noise, so it borrows strength across
+dates, sites and years instead of being the raw count. On a date left out
+of the fit (section 8) the activity comes from the seasonal curves alone,
+plus that date's survey in the bloom variants. The figures below show the
+fit with the survey.
 
 ```{r abund-data}
 a_fits <- readRDS("data/abundance_floral/fits.rds")
@@ -945,19 +952,21 @@ fl_check |>
   (`r sprintf("%.3f", fl_ck("With bloom presence", "+ plant activity + bloom presence"))`).
 - **Presence alone is not enough.** Without visitation it scores
   `r sprintf("%.3f", fl_ck("Visitation only", "+ bloom presence"))`: visitation
-  carries each plant's seasonal curve and attractiveness. Model 3 therefore
-  uses visitation with bloom presence, which keeps the plant side partly
-  circular.
+  carries each plant's seasonal curve and attractiveness. So bloom presence
+  is the form in which the survey enters the bloom variants (3a, 3e, 4a).
+  These scores are for known links on every date. Scored on held-out dates
+  given that both species were netted (section 10), bloom presence does not
+  help, and models 3 and 4 use visitation alone.
 
 ## 6. Model 3: metaweb and abundance-driven detection
 
 Model 3 keeps the metaweb of model 2 and replaces its Beta detection with
 one driven by the activities of section 5. It also makes phenological
-overlap a condition for a local link (`R/reconstruct_metaweb.R` with
-`ECO_FLORAL=1`):
+overlap a condition for a local link (`R/reconstruct_metaweb.R`; plant
+activity from visitation alone):
 
 ```{r m3-results}
-m3_dir <- "data/reconstruction_metaweb_floral"
+m3_dir <- "data/reconstruction_metaweb"
 m3_par <- read.csv(file.path(m3_dir, "params.csv")) |> filter(kept) |>
   mutate(chain = factor(chain))
 m3_pairs <- read.csv(file.path(m3_dir, "pairs.csv"))
@@ -1302,21 +1311,19 @@ tibble(`Local pairs differing by > 0.2 between chains` =
 ### What this shows
 
 ```{r m3-facts}
-m3_fl <- a_fits$plant$fixef[["fl_in"]]
 m3_rh <- setNames(m3_tab$rhat, m3_tab$Parameter)
-m3_3a <- read.csv("data/reconstruction_metaweb/networks.csv")
+m3_3a <- read.csv("data/reconstruction_metaweb_floral/networks.csv")
 m3_cor3a <- cor(m3_networks$links_expected, m3_3a$links_expected[match(m3_networks$site_year, m3_3a$site_year)])
 m3_never <- function(cp, sel) mean(cp$prob[cp$n_recorded == 0 & sel(cp$n_networks)])
 ```
 
-- **Detection depends on activity and bloom.** *b*<sub>1</sub> ≈
+- **Detection depends on activity on both sides.** *b*<sub>1</sub> ≈
   `r sprintf("%.2f", m3_med["b1"])`: doubling a bee's activity multiplies its
   recording rate by about `r sprintf("%.1f", 2^m3_med["b1"])`. On the plant
-  side (*b*<sub>2</sub> ≈ `r sprintf("%.2f", m3_med["b2"])`), bloom multiplies a
-  plant's expected visits by `r sprintf("%.1f", exp(m3_fl))`, so the links of a
-  plant in bloom are recorded at about `r sprintf("%.1f", exp(m3_med["b2"] * m3_fl))`
-  times the rate of the same plant out of the quadrats. The model reproduces
-  the rise of repeat records with activity, which the Beta models cannot.
+  side, *b*<sub>2</sub> ≈ `r sprintf("%.2f", m3_med["b2"])`: doubling the visits a
+  plant receives multiplies the rate by about `r sprintf("%.1f", 2^m3_med["b2"])`.
+  The model reproduces the rise of repeat records with activity, which the
+  Beta models cannot.
 - **Co-occurrence and the metaweb work as intended.** *r*<sub>1</sub> ≈
   `r sprintf("%.1f", m3_med["r1"])`, so a compatible pair interacts with
   probability roughly proportional to
@@ -1340,13 +1347,12 @@ m3_never <- function(cp, sel) mean(cp$prob[cp$n_recorded == 0 & sel(cp$n_network
   by detectability, the share of pairs recorded is most of the bin's
   detectability: activity explains much of which co-occurring pairs go
   unrecorded, so the model reads most non-records as missed links rather
-  than absent ones. Detection level and density trade off, and nothing here
-  pins the level down.
-- **Bloom changes when links are detectable, not how many there are.**
-  Links per network correlate at `r sprintf("%.3f", m3_cor3a)` with the same
-  model fitted with visitation only (variant 3a, section 10), and the total
-  is the same. What bloom improves is the prediction of which dates a link
-  is recorded on (section 8).
+  than absent ones. Within the fit, detection level and density trade off.
+  What supports the dense networks is the held-out dates (sections 8 and
+  10).
+- **Bloom would not change the networks.** Links per network correlate at
+  `r sprintf("%.3f", m3_cor3a)` with the same model fitted with bloom presence in
+  the plant activity (variant 3a, section 10).
 - **Convergence is good for parameters, not for single pairs.** R-hat is at
   most `r sprintf("%.2f", max(m3_rh[c("b0", "b1", "b2", "r1", "mu", "sigma")]))` for
   the parameters and `r sprintf("%.2f", m3_rh["local_links"])` for the total
@@ -1430,8 +1436,7 @@ P(recorded on held-out date) = P(link | other dates) × P(detected on that date 
 
 with detection from each model's own posterior: the Beta posterior of the
 pair's missed rate for models 1 and 2, and for model 3 the activities
-predicted for that date (seasonal curves and that date's floral survey,
-without its netting). Model 4 also uses the pair's strength, and its
+predicted for that date from the seasonal curves, without its netting. Model 4 also uses the pair's strength, and its
 predictions are averaged over stored posterior states. "Observed network"
 takes the recorded pairs as the only links, with model 3's detection. Pipeline: `R/holdout.R`,
 `ECO_HOLDOUT=1`, `R/holdout_check.R`.
@@ -1638,11 +1643,11 @@ the **local rate** of a pair in a site-year, *E*[*A* λ̄], the expected
 specimens per sampling date (zero without a link), and the **metaweb
 strength** of a species pair, *E*[exp(τ η) | *M* = 1], its rate relative to
 what the two species' activities imply. Script:
-`R/reconstruct_metaweb_pair.R` with `ECO_COUNTS=1 ECO_FLORAL=1`. Variant
-3e is the same model fitted to presence only.
+`R/reconstruct_metaweb_pair.R` with `ECO_COUNTS=1`. Variant 3c is the same
+model fitted to presence only, and 4a is model 4 with bloom presence.
 
 ```{r m4-data}
-m4_dir <- "data/reconstruction_metaweb_count_floral"
+m4_dir <- "data/reconstruction_metaweb_count"
 m4_par <- read.csv(file.path(m4_dir, "params.csv")) |> filter(kept)
 m4_networks <- read.csv(file.path(m4_dir, "networks.csv"))
 m4_meta <- read.csv(file.path(m4_dir, "metaweb.csv"))
@@ -1660,7 +1665,7 @@ m4_med <- m4_pairs |> filter(prob > 0.5) |> group_by(recorded) |>
   summarise(r = median(rate / prob), .groups = "drop")
 m4_rec <- filter(m4_pairs, n_detected > 0)
 m4_cor <- cor(log(m4_rec$rate), log(m4_rec$obs_rate))
-pf_par <- read.csv("data/reconstruction_metaweb_pair_floral/params.csv") |> filter(kept)
+pf_par <- read.csv("data/reconstruction_metaweb_pair/params.csv") |> filter(kept)
 ```
 
 ```{r m4-params}
@@ -1670,8 +1675,8 @@ par_row <- function(p, nw, lab) tibble(
   ratio = sum(nw$links_expected) / sum(nw$links_observed),
   conn = sum(nw$links_expected) / sum(nw$n_pairs))
 bind_rows(par_row(m3_par, m3_networks, "3. Metaweb + abundance"),
-          par_row(pf_par, read.csv("data/reconstruction_metaweb_pair_floral/networks.csv"),
-                  "3e. 3 + pair strengths (presence)"),
+          par_row(pf_par, read.csv("data/reconstruction_metaweb_pair/networks.csv"),
+                  "3c. 3 + pair strengths (presence)"),
           par_row(m4_par, m4_networks, "4. Interaction rates (counts)")) |>
   transmute(Model, `b0` = sprintf("%.2f", b0), `b1 (bee)` = sprintf("%.2f", b1),
             `b2 (plant)` = sprintf("%.2f", b2),
@@ -1783,50 +1788,74 @@ plot_rate(examples[1]) + plot_rate(examples[3]) + plot_layout(guides = "collect"
   and predicts `r sprintf("%.0f", ho_get("4. Interaction rates", "Not recorded before"))` new
   records and `r sprintf("%.0f", ho_get("4. Interaction rates", "Recorded before"))` repeats
   (actual `r ho_get("4. Interaction rates", "Not recorded before", "recorded")` and
-  `r ho_get("4. Interaction rates", "Recorded before", "recorded")`). Most of the gain comes from
-  the pair strengths: fitted to presence only (3e), they score
-  `r sprintf("%.3f", sc_get("Metaweb + floral + pair", "All pairs", "log_score"))`. The counts
-  add a little more, and they give the weighted network.
+  `r ho_get("4. Interaction rates", "Recorded before", "recorded")`). The gain comes from
+  the pair strengths: fitted to presence only (3c), they score
+  `r sprintf("%.3f", sc_get("Metaweb + pair", "All pairs", "log_score"))`. The counts do not
+  improve the predictions further. What they add is the weighted network
+  itself, with rates that are well determined.
 
 ## 10. Variants that did not make the cut
 
 Other models were fitted on the way to models 3 and 4 and scored on the
-same held-out dates. Their scripts are still in `R/`. Except in 3e, the
-plant side of detection is visitation alone, without the floral survey.
+same held-out dates. Their scripts are still in `R/`.
 
-- **3a. Model 3 with visitation only** (`R/reconstruct_metaweb.R`): the
-  plant activity without bloom presence.
+- **3a. Model 3 with bloom presence** (`ECO_FLORAL=1 R/reconstruct_metaweb.R`):
+  the plant activity with the floral survey (section 5).
 - **3b. No metaweb** (`R/reconstruct_abundance.R`): one block model per
   site-year with abundance-driven detection, no co-occurrence and no
   learned density.
-- **3c. Pair strengths** (`R/reconstruct_metaweb_pair.R`): 3a plus τ·η<sub>ij</sub>
-  in log λ, a strength per species pair shared across site-years
-  (η ~ N(0, 1) on 15 Gauss–Hermite nodes, summed out).
-- **3d. Date effects** (`R/reconstruct_metaweb_date.R`): 3a plus
+- **3c. Pair strengths** (`R/reconstruct_metaweb_pair.R`): model 3 plus
+  τ·η<sub>ij</sub> in log λ, a strength per species pair shared across
+  site-years (η ~ N(0, 1) on 15 Gauss–Hermite nodes, summed out). This is
+  model 4 fitted to recorded / not recorded instead of counts.
+- **3d. Date effects** (`R/reconstruct_metaweb_date.R`): model 3 plus
   δ<sub>kt</sub> ~ N(0, ω²) in log λ, shared by every pair on a site and
   date; on a held-out date it is averaged over.
 - **3e. Pair strengths with bloom** (`ECO_FLORAL=1 R/reconstruct_metaweb_pair.R`):
-  model 3 plus pair strengths, or model 4 fitted to recorded / not recorded
-  instead of counts.
+  3c with bloom presence.
+- **4a. Model 4 with bloom** (`ECO_FLORAL=1 ECO_COUNTS=1 R/reconstruct_metaweb_pair.R`).
 - **Link penalty** (`R/reconstruct_penalty.R`): 3b with a fixed constant *c*
   subtracted from every pair's log-likelihood ratio.
 
-Held-out scores are given both species were netted on the date (section 8).
+Variants 3b–3d ran at the default length (20,000 iterations), the others
+at twice that. Held-out scores are given both species were netted on the
+date (section 8). The last two columns compare each fit with the model it
+extends, on the same pairs, with a 95% interval from resampling
+site-years.
 
 ```{r variants}
 var_dirs <- c(`2. Metaweb` = "reconstruction_metaweb_beta",
-              `3. Metaweb + abundance` = "reconstruction_metaweb_floral",
-              `3a. Visitation only` = "reconstruction_metaweb",
+              `3. Metaweb + abundance` = "reconstruction_metaweb",
+              `4. Interaction rates` = "reconstruction_metaweb_count",
+              `3a. 3 + bloom` = "reconstruction_metaweb_floral",
               `3b. No metaweb` = "reconstruction_abundance",
-              `3c. 3a + pair strengths` = "reconstruction_metaweb_pair",
-              `3d. 3a + date effects` = "reconstruction_metaweb_date",
-              `3e. 3 + pair strengths` = "reconstruction_metaweb_pair_floral",
-              `4. Interaction rates` = "reconstruction_metaweb_count_floral")
-var_ho <- c("Metaweb Beta", "Metaweb + floral", "Metaweb", "Abundance", "Metaweb + pair",
-            "Metaweb + date", "Metaweb + floral + pair", "Metaweb + floral + counts")
+              `3c. 3 + pair strengths` = "reconstruction_metaweb_pair",
+              `3d. 3 + date effects` = "reconstruction_metaweb_date",
+              `3e. 3c + bloom` = "reconstruction_metaweb_pair_floral",
+              `4a. 4 + bloom` = "reconstruction_metaweb_count_floral")
+var_ho <- c("Metaweb Beta", "Metaweb", "Metaweb + counts", "Metaweb + floral", "Abundance",
+            "Metaweb + pair", "Metaweb + date", "Metaweb + floral + pair", "Metaweb + floral + counts")
+var_ref <- c(NA, "Metaweb Beta", "Metaweb", "Metaweb", "Metaweb", "Metaweb", "Metaweb",
+             "Metaweb + pair", "Metaweb + counts")
+# per-pair log score differences, resampling site-years
+var_ls <- read.csv("data/holdout_check/pairs.csv") |>
+  filter(both_caught) |>
+  mutate(ls = y * log(p_cond) + (1 - y) * log1p(-p_cond)) |>
+  select(model, site_year, plant, pollinator, ls) |>
+  pivot_wider(names_from = model, values_from = ls)
+var_sy <- split(seq_len(nrow(var_ls)), var_ls$site_year)
+set.seed(20261210L)
+var_boot <- replicate(2000, unlist(var_sy[sample(length(var_sy), replace = TRUE)], use.names = FALSE),
+                      simplify = FALSE)
+var_diff <- function(a, b) {
+  if (is.na(b)) return(c(NA, NA, NA))
+  x <- var_ls[[a]] - var_ls[[b]]
+  bs <- vapply(var_boot, function(i) mean(x[i]), numeric(1))
+  c(mean(x), quantile(bs, c(0.025, 0.975)))
+}
 var_tab <- bind_rows(lapply(seq_along(var_dirs), function(i) {
   nw <- read.csv(file.path("data", var_dirs[i], "networks.csv"))
-  m <- var_ho[i]
+  m <- var_ho[i]; dfx <- var_diff(m, var_ref[i])
   tibble(Model = names(var_dirs)[i],
          ratio = sum(nw$links_expected) / sum(nw$links_observed),
          conn = sum(nw$links_expected) / sum(nw$n_pairs),
@@ -1834,7 +1863,9 @@ var_tab <- bind_rows(lapply(seq_along(var_dirs), function(i) {
          rep = sc_get(m, "Recorded before"),
          ls = sc_get(m, "All pairs", "log_score"),
          auc = sc_get(m, "All pairs", "auc"),
-         ls_unc = sm_get(m, "All pairs", "log_score"))
+         ls_unc = sm_get(m, "All pairs", "log_score"),
+         ref = names(var_dirs)[match(var_ref[i], var_ho)],
+         d = dfx[1], d_lo = dfx[2], d_hi = dfx[3])
 }))
 var_get <- function(m, what) var_tab[[what]][var_tab$Model == m]
 var_tab |>
@@ -1843,7 +1874,10 @@ var_tab |>
             `New records predicted` = sprintf("%.0f", new),
             `Repeat records predicted` = sprintf("%.0f", rep),
             `Log score` = sprintf("%.3f", ls), AUC = sprintf("%.3f", auc),
-            `Log score, unconditional` = sprintf("%.3f", ls_unc))
+            `Log score, unconditional` = sprintf("%.3f", ls_unc),
+            `Compared with` = coalesce(sub("\\..*", "", ref), ""),
+            `Difference (95% interval)` = if_else(is.na(d), "",
+                                                  sprintf("%+.3f (%+.3f, %+.3f)", d, d_lo, d_hi)))
 ```
 
 ```{r variants-extra}
@@ -1869,27 +1903,24 @@ data only); *c* = 0 is variant 3b. Actual records on the held-out dates,
 given both species: `r sc_get("Pooled Beta", "Not recorded before", "recorded")` new,
 `r sc_get("Pooled Beta", "Recorded before", "recorded")` repeats.
 
-- **Pair strengths are the largest single gain.** Adding them improves the
-  log score from `r sprintf("%.3f", var_get("3a. Visitation only", "ls"))` to
-  `r sprintf("%.3f", var_get("3c. 3a + pair strengths", "ls"))` without bloom (3a → 3c) and from
-  `r sprintf("%.3f", var_get("3. Metaweb + abundance", "ls"))` to
-  `r sprintf("%.3f", var_get("3e. 3 + pair strengths", "ls"))` with it (3 → 3e). τ ≈
-  `r sprintf("%.2f", pr_tau)` in 3c: one standard deviation multiplies a pair's
-  rate by about `r sprintf("%.1f", exp(pr_tau))`. Fitting the strengths to
-  counts (model 4) adds a little more. This is the case for a weighted
-  network (section 9).
+- **Pair strengths help, fitted to presence or to counts.** Against model
+  3, they change the log score by
+  `r sprintf("%+.3f", var_get("3c. 3 + pair strengths", "d"))` fitted to presence (3c) and
+  `r sprintf("%+.3f", var_get("4. Interaction rates", "d"))` fitted to counts (model 4).
+  τ ≈ `r sprintf("%.2f", pr_tau)` in 3c: one standard deviation multiplies a
+  pair's rate by about `r sprintf("%.1f", exp(pr_tau))`.
 - **Bloom presence helps predict species, not links.** Scored
-  unconditionally, model 3 beats 3a
-  (`r sprintf("%.3f", var_get("3. Metaweb + abundance", "ls_unc"))` against
-  `r sprintf("%.3f", var_get("3a. Visitation only", "ls_unc"))`). Given that both species
-  were netted, it does worse (`r sprintf("%.3f", var_get("3. Metaweb + abundance", "ls"))`
-  against `r sprintf("%.3f", var_get("3a. Visitation only", "ls"))`), and so does 3e against
-  3c. The survey says which plants will be netted on a date, which the
-  conditional score takes as given. Once the plant is known to have been
-  netted, the survey seems to add noise, for instance on dates when a
-  netted plant was in none of the quadrats.
-- **The metaweb helps** (3b → 3a, log score
-  `r sprintf("%.3f", var_get("3b. No metaweb", "ls"))` → `r sprintf("%.3f", var_get("3a. Visitation only", "ls"))`):
+  unconditionally, 3a beats model 3
+  (`r sprintf("%.3f", var_get("3a. 3 + bloom", "ls_unc"))` against
+  `r sprintf("%.3f", var_get("3. Metaweb + abundance", "ls_unc"))`). Given that both species
+  were netted, it scores `r sprintf("%.3f", -var_get("3a. 3 + bloom", "d"))` lower (95% interval
+  `r sprintf("%.3f", -var_get("3a. 3 + bloom", "d_hi"))` to `r sprintf("%.3f", -var_get("3a. 3 + bloom", "d_lo"))`), and so
+  do 3e against 3c and 4a against 4. The survey says which plants will be
+  netted on a date, which the conditional score takes as given. Once the
+  plant is known to have been netted, the survey seems to add noise, for
+  instance on dates when a netted plant was in none of the quadrats.
+- **The metaweb helps** (3b → 3, log score
+  `r sprintf("%.3f", var_get("3b. No metaweb", "ls"))` → `r sprintf("%.3f", var_get("3. Metaweb + abundance", "ls"))`):
   without it, pairs whose activity never overlapped got the prior link
   probability, which is why co-occurrence became part of model 3. With Beta
   detection the gain is small (model 1 → 2).
@@ -1902,11 +1933,12 @@ given both species: `r sc_get("Pooled Beta", "Not recorded before", "recorded")`
   detection model knows the activities. Unconditionally, this was masked by
   the species that did not turn up.
 - **Date effects are real but do not help (3d).** ω ≈
-  `r sprintf("%.2f", dt_omega)`, and the log score is about that of 3a. Detection is
-  low, and below a rate of 1 per date the chance of a record rises faster
-  than proportionally with the date effect, so averaging over an unknown
-  date effect *raises* predicted detection on a new date. The mean date
-  effect of a site-year falls with its size (correlation
+  `r sprintf("%.2f", dt_omega)`, and the log score does not change
+  (`r sprintf("%+.3f", var_get("3d. 3 + date effects", "d"))`). Detection is low, and below a rate
+  of 1 per date the chance of a record rises faster than proportionally with
+  the date effect, so averaging over an unknown date effect *raises*
+  predicted detection on a new date. The mean date effect of a site-year
+  falls with its size (correlation
   `r sprintf("%.2f", cor(dt_sy$delta, log(dt_sy$n_specimens)))` with log specimens): in large,
   species-rich site-years each pair is recorded less often than its
   species' activities imply. The protocol stops the clock while a specimen
@@ -1990,9 +2022,9 @@ asl_get <- function(m, what = "slope") asl[[what]][asl$Model == m]
    (which species are present and active on each date) would complete the
    model and let it be scored unconditionally.
 2. **Bloom and links.** The floral survey improves predictions of which
-   plants are netted, but makes link predictions given the species slightly
-   worse (section 10). Using bloom in an occupancy layer rather than in
-   detection may be the better place for it.
+   plants are netted, but not link predictions given the species (section
+   10), so models 3 and 4 leave it out. An occupancy layer is the natural
+   place for it.
 3. **Weighted networks in rgraphtool.** Model 4 sums its pair strengths
    out on a fixed normal prior, outside the block model. A latent Poisson
    multigraph with a measurement model for counts would put the weights
@@ -2026,31 +2058,37 @@ for h in 0 1; do                       # h = 1: held-out dates dropped
   ECO_FLORAL=1 ECO_HOLDOUT=$h Rscript R/abundance.R  # with bloom presence -> data/abundance_floral*/
 done
 
-# models 1-4 and variant 3e (c = 0), all dates and held-out
+# models 1-4, all dates and held-out
 for h in 0 1; do for k in 1 2 3 4; do
   ECO_HOLDOUT=$h ECO_WORKERS=50 Rscript R/reconstruct_pooled.R chain $k &
   ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_beta.R chain $k &
-  ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R chain $k &
-  for c in 0 1; do
-    ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=$c ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R chain $k &
-  done
+  ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R chain $k &
+  ECO_ITER_SCALE=2 ECO_COUNTS=1 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R chain $k &
 done; done; wait
 for h in 0 1; do
   ECO_HOLDOUT=$h Rscript R/reconstruct_pooled.R combine
   ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_beta.R combine
+  ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R combine
+  ECO_ITER_SCALE=2 ECO_COUNTS=1 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R combine
+done
+
+# variants (section 10), all dates and held-out
+for h in 0 1; do for k in 1 2 3 4; do
+  for m in abundance metaweb_pair metaweb_date; do
+    ECO_HOLDOUT=$h ECO_WORKERS=50 Rscript R/reconstruct_$m.R chain $k &      # 3b, 3c, 3d
+  done
+  ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R chain $k &   # 3a
+  for c in 0 1; do                                                            # 3e, 4a
+    ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=$c ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R chain $k &
+  done
+done; done; wait
+for h in 0 1; do
+  for m in abundance metaweb_pair metaweb_date; do ECO_HOLDOUT=$h Rscript R/reconstruct_$m.R combine; done
   ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R combine
   for c in 0 1; do
     ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=$c ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R combine
   done
 done
-
-# variants (section 10), all dates and held-out
-for h in 0 1; do for m in abundance metaweb metaweb_pair metaweb_date; do for k in 1 2 3 4; do
-  ECO_HOLDOUT=$h ECO_WORKERS=50 Rscript R/reconstruct_$m.R chain $k &
-done; done; done; wait
-for h in 0 1; do for m in abundance metaweb metaweb_pair metaweb_date; do
-  ECO_HOLDOUT=$h Rscript R/reconstruct_$m.R combine
-done; done
 for c in 1 2 4 6; do for k in 1 2; do
   ECO_HOLDOUT=1 ECO_SHORT=1 ECO_WORKERS=50 Rscript R/reconstruct_penalty.R chain $k $c &
 done; done; wait
@@ -2069,5 +2107,6 @@ burn-in and sampling of the metaweb scripts and must be given to their
 `combine` as well. `ECO_COUNTS=1` fits `reconstruct_metaweb_pair.R` to
 specimen counts (model 4, into `data/reconstruction_metaweb_count*`).
 Approximate times per chain: model 1, 24 min at 100 workers; model 2,
-12 min; model 3, 50 min; variant 3e, 85 min; model 4, 110 min. `./run_all.sh` runs all of the
+12 min; model 3, 50 min; model 4, 110 min; variants 3e and 4a, 85 and
+110 min. `./run_all.sh` runs all of the
 above in order.
