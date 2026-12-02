@@ -35,9 +35,12 @@
 #   Rscript R/reconstruct_metaweb.R chain <k>
 #   Rscript R/reconstruct_metaweb.R combine
 # Output (data/reconstruction_metaweb/): chain_<k>.rds, pairs.csv,
-#   networks.csv, metaweb.csv, params.csv
+#   networks.csv, metaweb.csv, params.csv, dyad_dates.rds
 # ECO_HOLDOUT=1: without the held-out dates (R/holdout.R), into
 #   data/reconstruction_metaweb_holdout/.
+# ECO_FLORAL=1: plant activity with the floral surveys (R/abundance.R), into
+#   data/reconstruction_metaweb_floral/ (the main detection model).
+# ECO_ITER_SCALE=k: k times the default burn-in and sampling iterations.
 
 suppressPackageStartupMessages({
   library(dplyr)
@@ -45,14 +48,16 @@ suppressPackageStartupMessages({
 })
 source("R/reconstruct_abundance.R")   # DD, row_loglik_*, theta_update, nets_rgt, net_meta
 
+iter_scale <- function() as.integer(Sys.getenv("ECO_ITER_SCALE", "1"))
+
 mweb <- list(
   lq = log(1e-4),
   prior_sd = 2,
   init_theta = c(b0 = -2, b1 = 0.5, b2 = 0.5),
   init_r1 = 1, init_mu = 0, init_log_sigma = 0,
   init_sweeps = 2000L,
-  burnin_iter = 10000L,
-  sample_iter = 10000L,
+  burnin_iter = 10000L * iter_scale(),
+  sample_iter = 10000L * iter_scale(),
   sweeps = 10L,
   h_steps = 5L,
   init_sd = c(b0 = 0.02, b1 = 0.02, b2 = 0.02, r1 = 0.05, u = 0.2, log_sigma = 0.1),
@@ -251,6 +256,7 @@ combine_metaweb <- function(opts = mweb, X = MW) {
   write.csv(networks, file.path(opts$out_dir, "networks.csv"), row.names = FALSE)
   write.csv(metaweb, file.path(opts$out_dir, "metaweb.csv"), row.names = FALSE)
   write.csv(params, file.path(opts$out_dir, "params.csv"), row.names = FALSE)
+  saveRDS(DD$dd, file.path(opts$out_dir, "dyad_dates.rds"))   # activities per dyad x date
   invisible(list(pairs = pairs, networks = networks, metaweb = metaweb, params = params))
 }
 

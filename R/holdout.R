@@ -50,3 +50,20 @@ load_spec <- function(holdout = holdout_on()) {
 floral_on <- function() identical(Sys.getenv("ECO_FLORAL"), "1")
 
 out_path <- function(dir) paste0(dir, if (floral_on()) "_floral", if (holdout_on()) "_holdout")
+
+# Prediction for a pair given that its plant and its bee were both netted on
+# the held-out date (R/holdout_check.R): p / (p + (1 - p) A B), A (B) the
+# chance that the bee (plant) is recorded with another of its partners in
+# `d`, pairs treated as independent. `d`: one row per pair of a held-out
+# date with site_year, plant, pollinator, p_rec and both_caught, grouped by
+# whatever separates models (dplyr groups); NA where not both caught.
+p_given_caught <- function(d) {
+  g <- dplyr::group_vars(d)
+  l0 <- log1p(-d$p_rec)
+  key_b <- interaction(d[c(g, "site_year", "pollinator")], drop = TRUE)
+  key_p <- interaction(d[c(g, "site_year", "plant")], drop = TRUE)
+  lA <- ave(l0, key_b, FUN = sum) - l0
+  lB <- ave(l0, key_p, FUN = sum) - l0
+  AB <- -expm1(lA) * -expm1(lB)
+  ifelse(d$both_caught, d$p_rec / (d$p_rec + (1 - d$p_rec) * AB), NA_real_)
+}

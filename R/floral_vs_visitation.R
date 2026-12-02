@@ -1,7 +1,10 @@
 # Do the floral quadrat surveys say when a known link gets recorded, beyond
 # what the plant activity model (R/abundance.R) already says? Compared for the
-# plant activity without the surveys (data/abundance) and with them
-# (data/abundance_floral, ECO_FLORAL=1).
+# plant activity without the surveys (data/abundance) and with bloom presence
+# from them (data/abundance_floral, ECO_FLORAL=1). Also: is bloom presence
+# enough, or does the number of quadrats matter, and can netting on the other
+# dates of the site-year (plant netted before and after the date) stand in
+# for the survey?
 # Known links: pairs recorded in a site-year; y = recorded on a given date.
 # Held-out dates: links known from the other dates of the site-year; the
 # regression is fitted on the other dates and scored on the held-out ones,
@@ -30,6 +33,17 @@ d <- links |>
          in_quads = as.integer(quads > 0), lq = if_else(quads > 0, log(quads), 0),
          lpl = log1p(coalesce(plant_net, 0L) - n_pair))
 
+# bloom window from netting on the other dates: the plant was netted on an
+# earlier and on a later date of the site-year (the date itself excluded)
+add_window <- function(dd, spec_used) {
+  nd <- spec_used |> distinct(SiteYear, plant = PlantGenusSpecies, Dn = as.Date(Date))
+  w <- dd |> distinct(SiteYear, plant, Date) |> mutate(Dt = as.Date(Date)) |>
+    left_join(nd, by = c("SiteYear", "plant"), relationship = "many-to-many") |>
+    group_by(SiteYear, plant, Date) |>
+    summarise(win = as.integer(any(Dn < Dt) & any(Dn > Dt)), .groups = "drop")
+  left_join(dd, w, by = c("SiteYear", "plant", "Date"))
+}
+
 act <- function(dir, what) read.csv(file.path(dir, sprintf("%s_activity.csv", what))) |>
   select(SiteYear = site_year, Date, sp = species, activity, held_out)
 add_act <- function(d, dir) d |>
@@ -49,11 +63,13 @@ print(as.data.frame(status), row.names = FALSE, digits = 3)
 
 fit <- function(f, data) glm(f, binomial("cloglog"), data)
 forms <- list(`Bee activity only` = y ~ lb, `+ plant activity` = y ~ lb + lp,
-              `+ floral survey` = y ~ lb + in_quads + lq,
-              `+ plant activity + floral survey` = y ~ lb + lp + in_quads + lq)
-check <- bind_rows(lapply(c(`Visitation only` = "data/abundance", `With floral surveys` = "data/abundance_floral"), function(adir) {
-  dv <- add_act(filter(d, has_veg), adir)
-  dh <- add_act(filter(d, has_veg), paste0(adir, "_holdout"))
+              `+ bloom presence` = y ~ lb + in_quads,
+              `+ bloom presence + quadrat count` = y ~ lb + in_quads + lq,
+              `+ bloom presence + netting window` = y ~ lb + in_quads + win,
+              `+ plant activity + bloom presence` = y ~ lb + lp + in_quads)
+check <- bind_rows(lapply(c(`Visitation only` = "data/abundance", `With bloom presence` = "data/abundance_floral"), function(adir) {
+  dv <- add_window(add_act(filter(d, has_veg), adir), spec)
+  dh <- add_window(add_act(filter(d, has_veg), paste0(adir, "_holdout")), load_spec(TRUE))
   train <- filter(dh, !held_out)
   known <- train |> group_by(SiteYear, plant, species) |> summarise(k = sum(y), .groups = "drop") |> filter(k > 0)
   train <- semi_join(train, known, by = c("SiteYear", "plant", "species"))

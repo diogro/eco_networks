@@ -31,10 +31,13 @@ suppressPackageStartupMessages({
 pal_status <- c(assembling = "#257de0", mature = "#f47230", unrestored = "#00b894")
 pal_link <- c(observed = "#257de0", inferred = "#f47230", reference = "#00b894")
 ramp_blue <- c("#f4f8fd", "#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e")
-pal_model <- c(`Recorded only` = "#8c8c8c", `Recorded only + date` = "#bdbdbd",
-               `Pooled Beta` = "#257de0", `Metaweb Beta` = "#0e3d7e", Abundance = "#f47230",
-               Metaweb = "#00b894", `Metaweb + pair` = "#f2a600", `Metaweb + date` = "#8e5bd0",
-               `Abundance + floral` = "#b3402a")
+pal_model <- c(`Observed network` = "#8c8c8c", `1. Pooled Beta` = "#257de0",
+               `2. Metaweb` = "#f47230", `3. Metaweb + abundance` = "#00b894",
+               `4. Interaction rates` = "#7a3e00")
+# held-out labels (R/holdout_check.R) of the four models and the observed network
+ho_lab <- c(`Recorded only` = "Observed network", `Pooled Beta` = "1. Pooled Beta",
+            `Metaweb Beta` = "2. Metaweb", `Metaweb + floral` = "3. Metaweb + abundance",
+            `Metaweb + floral + counts` = "4. Interaction rates")
 ink <- "#191919"; ink_2 <- "#666666"; grid_col <- "#e6e6e6"
 
 theme_report <- function(base_size = 11) {
@@ -75,49 +78,79 @@ sm_ratio <- function(dir) {
   c(ratio = sum(n$links_expected) / sum(n$links_observed),
     conn = sum(n$links_expected) / sum(n$n_pairs))
 }
-sm <- sapply(c(beta = "reconstruction_pooled", mbeta = "reconstruction_metaweb_beta",
-               abund = "reconstruction_abundance", mweb = "reconstruction_metaweb"), sm_ratio)
+sm <- sapply(c(m1 = "reconstruction_pooled", m2 = "reconstruction_metaweb_beta",
+               m3 = "reconstruction_metaweb_floral"), sm_ratio)
 sm_ho <- read.csv("data/holdout_check/summary.csv")
-sm_new <- function(m, what = "predicted") sm_ho[[what]][sm_ho$model == m & sm_ho$pair_class == "Not recorded before"]
+sm_get <- function(m, cls, what = "predicted") sm_ho[[what]][sm_ho$model == m & sm_ho$pair_class == cls]
+# held-out scores given both species were netted on the date (section 8)
+sc_ho <- read.csv("data/holdout_check/summary_conditional.csv")
+sc_get <- function(m, cls, what = "predicted") sc_ho[[what]][sc_ho$model == m & sc_ho$pair_class == cls]
+sm_b <- read.csv("data/reconstruction_metaweb_floral/params.csv") |> filter(kept) |>
+  summarise(b1 = median(b1), b2 = median(b2))
+sm_bloom <- readRDS("data/abundance_floral/fits.rds")$plant$fixef[["fl_in"]]
+sm_m4_par <- read.csv("data/reconstruction_metaweb_count_floral/params.csv") |> filter(kept)
+sm_m4 <- read.csv("data/reconstruction_metaweb_count_floral/pairs.csv") |>
+  group_by(recorded = if_else(n_detected > 0, "Recorded", "Not recorded")) |>
+  summarise(links = sum(prob), rate = sum(rate), .groups = "drop") |>
+  mutate(links_share = links / sum(links), rate_share = rate / sum(rate))
 ```
 
 We treat each of the `r nrow(networks)` site-year networks of the hedgerow
 study (Palumbo Gaiarsa et al. 2025, *Ecology*) as a noisy measurement of a
 latent plant–pollinator network, using the sampling dates within a year as
-repeated measurements. Seven models were fitted, each adding one thing to an
-earlier one (section 2), and each was tested by refitting without one
-sampling date per site-year and predicting that date's records.
+repeated measurements. Four models are fitted, each adding one thing to the
+one before (section 2): a detection rate shared by all pairs (model 1), a
+metaweb shared by all site-years (model 2), detection driven by the
+activity of the bee and the bloom of the plant on each date (model 3), and
+interaction rates that differ between species pairs, fitted to specimen
+counts, which gives a weighted latent network (model 4). Each is tested by
+refitting without one sampling date per site-year and predicting that
+date's records, given the species that were netted on it (section 8).
 
 - **Most real interactions are missed on any one date.** In every model a
   real link is recorded on a given date with a probability of about 0.15 or
   less, so the latent networks have at least twice the recorded links.
-- **Sharing a metaweb across site-years makes the networks sparser and
-  predictions better.** With the same detection model, inferred links fall
-  from `r sprintf("%.1f", sm["ratio", "beta"])`× to `r sprintf("%.1f", sm["ratio", "mbeta"])`×
-  the recorded ones (sections 3–4).
+- **Most held-out misses are about species, not links.** More than a third
+  of the records on a held-out date involve a species not seen on the
+  other dates, and the rest all fall among pairs whose two species were
+  netted that day. The models describe links among known species, so they
+  are scored given the species (section 8). Scored without that, every
+  model seemed to predict too many new records. The excess sat on pairs
+  whose plant or bee did not turn up.
+- **Given the species, detection driven by activity gets the numbers
+  right.** Model 3 predicts
+  `r sprintf("%.0f", sc_get("Metaweb + floral", "Not recorded before"))` new records against
+  `r sc_get("Metaweb + floral", "Not recorded before", "recorded")` actual. Models 1 and 2
+  predict `r sprintf("%.0f", sc_get("Pooled Beta", "Not recorded before"))`, because their
+  detection is the same on every date. The log score per pair improves at
+  each step: `r sprintf("%.3f", sc_get("Pooled Beta", "All pairs", "log_score"))`,
+  `r sprintf("%.3f", sc_get("Metaweb Beta", "All pairs", "log_score"))`,
+  `r sprintf("%.3f", sc_get("Metaweb + floral", "All pairs", "log_score"))` and
+  `r sprintf("%.3f", sc_get("Metaweb + floral + counts", "All pairs", "log_score"))` for
+  models 1–4 (observed network:
+  `r sprintf("%.3f", sc_get("Recorded only", "All pairs", "log_score"))`).
 - **Detection depends strongly on abundance.** Doubling a bee's activity
-  multiplies its recording rate by about 1.5. Models with abundance-driven
-  detection are far better at saying which pairs will be recorded on a new
-  date (AUC `r sprintf("%.2f", sm_new("Metaweb", "auc"))` against
-  `r sprintf("%.2f", sm_new("Metaweb Beta", "auc"))` without), but they infer much denser
-  networks: `r sprintf("%.1f", sm["ratio", "mweb"])`–`r sprintf("%.1f", sm["ratio", "abund"])`×
-  the recorded links (sections 5–7).
-- **How dense the latent networks are is not settled.** Connectance among
-  recorded species runs from `r sprintf("%.0f%%", 100 * sm["conn", "mbeta"])` to
-  `r sprintf("%.0f%%", 100 * sm["conn", "abund"])` depending on the model.
-  Detection level and density trade off, and nothing in these data pins the
-  level down. Penalising links directly makes predictions worse (section 12).
-- **Every model predicts 2–2.6 times too many new records on a held-out
-  date** (`r sprintf("%.0f", sm_new("Metaweb"))`–`r sprintf("%.0f", sm_new("Pooled Beta"))`
-  predicted, `r sm_new("Metaweb", "recorded")` actual). Pair-level interaction
-  strengths and date effects do not fix it (sections 10–11).
-- **Floral surveys say when a link is recorded, not how many links there
-  are.** With the lab's quadrat surveys in the plant's activity, held-out
-  predictions improve to the level of the metaweb model, and the inferred
-  density stays the same (section 13).
+  multiplies its recording rate by about `r sprintf("%.1f", 2^sm_b$b1)`, and a
+  plant flowering in the survey quadrats is netted far more often than the
+  same plant out of them (sections 5–6). Bloom helps predict *which plants*
+  are netted on a date. Given that the plant was netted, it does not help
+  predict its links (section 10).
+- **The latent networks are dense, and the data support it.** Model 3
+  infers `r sprintf("%.1f", sm["ratio", "m3"])`× the recorded links
+  (connectance `r sprintf("%.0f%%", 100 * sm["conn", "m3"])` among recorded species).
+  Networks forced down towards the recorded ones predict far too few new
+  records given the species (section 10).
+- **The unrecorded links are weak.** In the weighted model 4 they are
+  `r sprintf("%.0f%%", 100 * sm_m4$links_share[sm_m4$recorded == "Not recorded"])` of the
+  links but carry `r sprintf("%.0f%%", 100 * sm_m4$rate_share[sm_m4$recorded == "Not recorded"])`
+  of the expected interaction rate. Pairs differ in how often they
+  interact (one standard deviation of pair strength multiplies the rate by
+  about `r sprintf("%.1f", exp(median(sm_m4_par$tau)))`), and the weights are much better
+  determined than the binary links (section 9).
 - **For the assembly question,** whether connectance changes as hedgerows
-  mature depends on the detection model (section 15). The paper's own
-  comparisons of network shape have not been recomputed yet.
+  mature depends on the detection model (section 11). The paper's own
+  comparisons of network shape have not been recomputed yet, and a
+  weighted network may be the better object for them.
 
 ## 1. Data
 
@@ -147,7 +180,7 @@ are judgement calls between a genus-level or close name and a species.
 Years since restoration (`ypr`) has two coding problems in the specimen
 table: Barger.2006 predates planting but is coded `ypr = 0`, and two
 assembling sites (Johnston, RLong) have no `ypr`. They matter only for the
-assembly comparison in section 15.
+assembly comparison in section 11.
 
 ```{r effort, fig.height = 3.2}
 networks |>
@@ -174,28 +207,21 @@ one. They share this structure:
   *Phys. Rev. X* 8:041011).
 
 They differ in how a real interaction gets recorded, and in what is shared
-between site-years. Each one adds one thing to an earlier one:
+between site-years. Each adds one thing to the one before:
 
 | | Detection of a real interaction on a date | Shared across site-years | Section |
 |---|---|---|---|
 | 1. Pooled Beta | missed rate *p* ~ Beta(α, β) per pair | α, β | 3 |
-| 2. Metaweb + Beta | as 1 | + which pairs can interact; density hyperparameters | 4 |
-| 3. Abundance | rises with bee activity and plant visitation | detection coefficients | 5–6 |
-| 4. Metaweb + abundance | as 3 | + which pairs can interact; density hyperparameters | 7 |
-| 5. Metaweb + abundance + pair | as 3, plus a strength per species pair | + pair strengths | 10 |
-| 6. Metaweb + abundance + date | as 3, plus an effect per site × date | + its spread | 11 |
-| 7. Abundance + floral | as 3, with the floral survey of the date in the plant's activity | as 3 | 13 |
+| 2. Metaweb | as 1 | + which pairs can interact; density hyperparameters | 4 |
+| 3. Metaweb + abundance | rises with the bee's activity and the plant's activity (which includes its bloom in the floral survey); a local link also needs the two species to be active at the same time | + detection coefficients | 5–6 |
+| 4. Interaction rates | as 3, times a strength per species pair, fitted to the number of specimens netted per date: a weighted latent network | + pair strengths | 9 |
 
-Plots and tables use short names: "Metaweb Beta" for model 2, "Metaweb" for
-model 4, "Metaweb + pair" and "Metaweb + date" for models 5 and 6, and
-"Abundance + floral" for model 7.
-
-Two checks run across models: how the gap between inferred and recorded
-links depends on sampling effort (section 8), and how well each model
-predicts the records of a sampling date it has not seen (section 9).
-Section 12 tries a fixed penalty on links, section 13 brings in the floral
-surveys (model 7), section 14 compares all models, section 15 takes a first
-look at the assembly question, and section 16 lists what is still open.
+Two checks run across the models: how the gap between inferred and recorded
+links depends on sampling effort (section 7), and how well each model
+predicts the records of a sampling date it has not seen (section 8).
+Section 9 adds a weighted model 4, section 10 summarises variants that were
+fitted on the way and did not make the cut, section 11 takes a first look
+at the assembly question, and section 12 lists what is still open.
 
 ## 3. Model 1: pooled Beta detection
 
@@ -394,11 +420,11 @@ sized by the number of dates they were seen on. Rows and columns are ordered
 by inferred degree.
 
 ```{r matrix-fn}
-plot_matrix <- function(sy) {
-  d <- pairs |> filter(site_year == sy)
+plot_matrix <- function(sy, pr = pairs, nwt = networks) {
+  d <- pr |> filter(site_year == sy)
   plant_ord <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |> pull(plant)
   pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(-k) |> pull(pollinator)
-  nw <- networks |> filter(site_year == sy)
+  nw <- nwt |> filter(site_year == sy)
   d |>
     mutate(plant = factor(plant, levels = plant_ord),
            pollinator = factor(pollinator, levels = pol_ord)) |>
@@ -542,7 +568,7 @@ probabilities of single pairs should not be over-read yet.
   latent links rest almost entirely on the pooled detection rate and the
   block model.
 
-## 4. Model 2: a shared metaweb with Beta detection
+## 4. Model 2: a shared metaweb
 
 Model 1 reconstructs each site-year on its own, although the same species
 pairs recur across sites and years. This model keeps its detection and
@@ -704,36 +730,56 @@ tibble(`Local pairs differing by > 0.2 between chains` =
   detection distribution. The next two sections make detection depend on
   abundance.
 
-## 5. Activity of bees and plants
+## 5. Activity of bees and bloom of plants
 
-The fit check of model 1 (section 3.3) showed that detection varies between pairs
-more than a Beta distribution captures. A likely cause is abundance: common,
-active bees on much-visited plants should be recorded on more dates. The
-specimen table supports a relative abundance for bees, but not for plants:
+The fit check of model 1 (section 3.3) showed that detection varies between
+pairs more than a Beta distribution captures. A likely cause is abundance:
+active bees on plants in full bloom should be recorded on more dates. Model 3
+uses one activity per species and date on each side:
 
-- **Bees:** number of specimens of a species netted on a sampling date (all
-  plants). Netting was standardised (1 h per transect, dates in random
-  order), so this measures how active the species was on flowers that day.
-- **Plants:** the public data have no floral surveys per species, only
-  site-level totals. As a stand-in we use the number of bee specimens netted
-  on the plant per date. It mixes flower abundance with attractiveness and
-  comes from the same records as the links, so results that depend on it
-  are partly circular. Section 13 adds the lab's floral surveys.
+- **Bees:** the number of specimens of a species netted on a sampling date
+  (on all plants). Netting was standardised, so this measures how active the
+  species was on flowers that day.
+- **Plants:** the number of bee specimens netted on the plant on the date,
+  with the floral survey of that date as a covariate: whether the plant was
+  flowering in at least one quadrat. Visitation mixes flower abundance with
+  attractiveness and comes from the same records as the links, so it is
+  partly circular. The survey is independent of the netting.
 
-Both are smoothed with the same Poisson-lognormal GLMM (lme4), fitted over
-every species recorded at a site in any year × every date that site was
-sampled, zeros included (`R/abundance.R`):
+**The protocol.** On each visit one person netted for 60 minutes of search
+time, with the timer stopped while a specimen was handled, walking the whole
+350 m transect at about one minute per 12 m. Search time is therefore spread
+along the plot, not over flowers, and a plant's share of it should follow
+how much of the plot is in flower. On the same day, flowering plants were
+recorded in 1 m² quadrats laid along the transect. Kremen, M'Gonigle &
+Ponisio (2018, *Front. Ecol. Evol.* 6:170) used the number of quadrats in
+which a plant was flowering as its abundance. We use only whether it was in
+any quadrat (below, *Is bloom presence enough?*). The cover scores recorded
+with the quadrats are not on one scale across years and are not used.
+
+Both activities are smoothed with the same Poisson-lognormal GLMM (lme4),
+fitted over every species recorded at a site in any year × every date that
+site was sampled, zeros included (`R/abundance.R`):
 
 `count ~ doy + doy² + (1 + doy + doy² | species) + (1 | site-year) + (1 | species:site) + (1 | species:site-year) + (1 | observation)`
 
-The **activity** of a species on a date is the model's expected count,
-without the observation-level noise, so it borrows strength across dates,
-sites and years instead of being the raw count.
+The plant model adds two fixed effects (`ECO_FLORAL=1`): the plant was in
+bloom (in at least one quadrat), and the date has no survey. The
+**activity** of a species on a date is the model's expected count, without
+the observation-level noise, so it borrows strength across dates, sites and
+years instead of being the raw count. On a date left out of the fit (section
+8) the activity still uses that date's survey.
 
 ```{r abund-data}
-a_fits <- readRDS("data/abundance/fits.rds")
-a_bee <- read.csv("data/abundance/bee_activity.csv")
-a_plant <- read.csv("data/abundance/plant_activity.csv")
+a_fits <- readRDS("data/abundance_floral/fits.rds")
+a_bee <- read.csv("data/abundance_floral/bee_activity.csv")
+a_plant <- read.csv("data/abundance_floral/plant_activity.csv")
+a_plant_vis <- read.csv("data/abundance/plant_activity.csv")   # without the survey
+fl_sd <- read.csv("data/independent/site_dates.csv")
+fl_status <- read.csv("data/holdout_check/floral_status.csv")
+fl_check <- read.csv("data/holdout_check/floral_check.csv")
+fl_ck <- function(act, cov) fl_check$heldout_log_score[fl_check$plant_activity == act &
+                                                         fl_check$covariates == cov]
 
 vc <- bind_rows(lapply(names(a_fits), function(w) {
   a_fits[[w]]$varcorr |>
@@ -782,9 +828,9 @@ a_bee |>
 ```
 
 ```{r abund-fit, fig.height = 3.8}
-bind_rows(mutate(a_fits$bee$totals, what = "Bees"),
-          mutate(a_fits$plant$totals, what = "Plants")) |>
-  ggplot(aes(observed + 1, fitted + 1)) +
+a_tot <- bind_rows(mutate(a_fits$bee$totals, what = "Bees"),
+                   mutate(a_fits$plant$totals, what = "Plants"))
+ggplot(a_tot, aes(observed + 1, fitted + 1)) +
   geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
   geom_point(size = 1.2, alpha = 0.35, colour = "#257de0", stroke = 0) +
   facet_wrap(~what) +
@@ -795,55 +841,182 @@ bind_rows(mutate(a_fits$bee$totals, what = "Bees"),
 ```
 
 For bees the expected totals follow the records, pulled towards the species
-mean at both ends. For plants they run above the records over most of the
-range (about 1.5× for plants with 10–50 records): the lognormal mean
-correction appears too generous under the fast approximation used
-(`nAGQ = 0`). Both activities enter the detection model centred on the log
-scale, so a uniform scale error is absorbed by the intercept, but this one is
-not uniform; refitting with the Laplace approximation is a cheap check to do
-next.
+mean at both ends. For plants with 10–50 records they run at a median of
+`r with(subset(a_tot, what == "Plants" & observed >= 10 & observed <= 50), sprintf("%.2f", median(fitted / observed)))`×
+the records: the lognormal mean correction may be too generous under the
+fast approximation used (`nAGQ = 0`). Both activities enter detection
+centred on the log scale, so a uniform scale error is absorbed by the
+intercept; refitting with the Laplace approximation is a cheap check still
+to do.
 
-## 6. Model 3: detection driven by abundance
+### The floral survey
 
-We go back to one block model per site-year, as in model 1, and replace
-its Beta-distributed detection with one that depends
-on the activity of the bee and the plant **on each sampling date**. For a
-real interaction between plant *i* and bee *j*, the chance it is recorded on
-date *t* is
+A survey exists for `r sum(fl_sd$has_veg)` of the `r nrow(fl_sd)` netting
+dates, `r sum(fl_sd$veg_gap_days == 0, na.rm = TRUE)` of them on the same day.
+Two limits of these data matter:
 
-*d<sub>ijt</sub>* = 1 − exp(−λ<sub>ijt</sub>),  log λ<sub>ijt</sub> =
-*b*<sub>0</sub> + *b*<sub>1</sub> · log(bee activity<sub>jt</sub>) +
-*b*<sub>2</sub> · log(plant visitation<sub>it</sub>)
+- Only quadrats with a flower were entered, and the number laid is not
+  recorded. The 2018 paper says 50 and the 2014 protocol 66, and the
+  quadrat labels changed several times in between. Counts are comparable
+  within a site-year, less so between years.
+- A plant can be flowering in the plot and fall in no quadrat.
 
-with both logs centred, so *b*<sub>1</sub> and *b*<sub>2</sub> are
-elasticities: how fast the recording rate grows with activity (1 would be
-proportional). Dates are independent given the link, which brings phenology
-in: a bee that was not flying on a date is not expected to be recorded on it.
-Everything else is as before (q = 10<sup>−4</sup>, nested bipartite block
-model per network). (*b*<sub>0</sub>, *b*<sub>1</sub>, *b*<sub>2</sub>) have
-N(0, 2²) priors and are learned jointly from all 129 networks; the networks
-are sampled with rgraphtool's new `llr_block_state()` (0.7.2), which takes
-the per-pair log-likelihood ratio of any such model. Four chains of 30,000
-iterations, the last 10,000 kept (`R/reconstruct_abundance.R`).
+Take the pairs recorded in a site-year as known links, and ask on which of
+its dates each was recorded:
 
-```{r abund-results}
-ab_dir <- "data/reconstruction_abundance"
-ab_theta <- read.csv(file.path(ab_dir, "theta.csv")) |> filter(kept) |>
+```{r floral-status}
+fl_status |>
+  transmute(`Plant on that date` = status, `Known link × dates` = link_dates,
+            `Recorded on the date` = sprintf("%.0f%%", 100 * recorded))
+```
+
+A link is recorded more than twice as often on dates when its plant was
+flowering in a quadrat. How many quadrats matters much less than whether
+there was any. Links are still recorded on a fifth of the dates when the
+plant was in no quadrat, so absence from the quadrats is not absence from
+the plot.
+
+In the plant activity model, bloom enters as:
+
+```{r floral-coef}
+tibble(Term = c("In bloom (in at least one quadrat)", "No survey that date"),
+       b = a_fits$plant$fixef[c("fl_in", "fl_none")]) |>
+  transmute(Term, `Coefficient (log visits)` = sprintf("%.2f", b),
+            `Multiplies expected visits by` = sprintf("%.1f", exp(b)))
+```
+
+The baseline is a surveyed date with the plant in no quadrat. Dates without
+a survey sit well above it, nearer the bloom level: on most of them the
+plant was probably flowering.
+
+```{r floral-activity, fig.height = 3.6}
+a_plant_vis |>
+  select(site_year, Date, species, without = activity) |>
+  inner_join(select(a_plant, site_year, Date, species, with = activity, quads),
+             by = c("site_year", "Date", "species")) |>
+  mutate(survey = case_when(is.na(quads) ~ "No survey", quads == 0 ~ "In no quadrat",
+                            TRUE ~ "In bloom in a quadrat"),
+         survey = factor(survey, levels = c("In no quadrat", "In bloom in a quadrat", "No survey"))) |>
+  ggplot(aes(without, with)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_point(size = 0.9, alpha = 0.3, colour = "#257de0", stroke = 0) +
+  facet_wrap(~survey) +
+  scale_x_log10() + scale_y_log10() +
+  labs(x = "Plant activity from visitation alone (expected visits)",
+       y = "With bloom presence",
+       title = "What the survey changes in a plant's activity on a date",
+       subtitle = "One point per plant × site × date")
+```
+
+### Is bloom presence enough?
+
+The survey is independent of the netting, so on a held-out date it is still
+known. That gives a direct test: for links known from the other dates of a
+site-year, how well does each covariate say whether the link is recorded on
+the held-out date? (`R/floral_vs_visitation.R`; a complementary log-log
+regression on the known link × dates, with the bee's activity in every
+row.)
+
+```{r floral-check}
+fl_check |>
+  filter(plant_activity == "Visitation only" | grepl("plant activity", covariates)) |>
+  transmute(`Plant activity` = if_else(grepl("plant activity", covariates), plant_activity, "—"),
+            `Covariates besides bee activity` = sub("^\\+ ", "", covariates),
+            `Deviance explained, all dates` = sprintf("%.3f", deviance_explained),
+            `Log score per link × date, held-out dates` = sprintf("%.4f", heldout_log_score))
+```
+
+- **Presence carries the survey's information.** Adding it improves the
+  held-out score from `r sprintf("%.3f", fl_ck("Visitation only", "Bee activity only"))` to
+  `r sprintf("%.3f", fl_ck("Visitation only", "+ bloom presence"))`; the number of
+  quadrats adds little on top
+  (`r sprintf("%.3f", fl_ck("Visitation only", "+ bloom presence + quadrat count"))`).
+  Using presence only also avoids the unrecorded number of quadrats laid and
+  the mixed cover scales.
+- **Netting cannot stand in for the survey.** Whether the plant was netted
+  on an earlier and a later date of the site-year adds nothing to presence
+  (`r sprintf("%.3f", fl_ck("Visitation only", "+ bloom presence + netting window"))`).
+  Netting on the date itself would, but it is partly the outcome being
+  predicted, and it is not known on a held-out date.
+- **Inside the plant activity, presence does what the raw survey does.**
+  With it, the activity scores `r sprintf("%.3f", fl_ck("With bloom presence", "+ plant activity"))`
+  against `r sprintf("%.3f", fl_ck("Visitation only", "+ plant activity"))` for
+  visitation alone, and adding the raw survey on top no longer helps
+  (`r sprintf("%.3f", fl_ck("With bloom presence", "+ plant activity + bloom presence"))`).
+- **Presence alone is not enough.** Without visitation it scores
+  `r sprintf("%.3f", fl_ck("Visitation only", "+ bloom presence"))`: visitation
+  carries each plant's seasonal curve and attractiveness. Model 3 therefore
+  uses visitation with bloom presence, which keeps the plant side partly
+  circular.
+
+## 6. Model 3: metaweb and abundance-driven detection
+
+Model 3 keeps the metaweb of model 2 and replaces its Beta detection with
+one driven by the activities of section 5. It also makes phenological
+overlap a condition for a local link (`R/reconstruct_metaweb.R` with
+`ECO_FLORAL=1`):
+
+```{r m3-results}
+m3_dir <- "data/reconstruction_metaweb_floral"
+m3_par <- read.csv(file.path(m3_dir, "params.csv")) |> filter(kept) |>
   mutate(chain = factor(chain))
-ab_pairs <- read.csv(file.path(ab_dir, "pairs.csv"))
-ab_networks <- read.csv(file.path(ab_dir, "networks.csv")) |>
+m3_pairs <- read.csv(file.path(m3_dir, "pairs.csv"))
+m3_networks <- read.csv(file.path(m3_dir, "networks.csv")) |>
   mutate(status = factor(status, levels = names(pal_status)),
          ratio = links_expected / links_observed)
-ab_dd <- readRDS(file.path(ab_dir, "dyad_dates.rds"))
+m3_meta <- read.csv(file.path(m3_dir, "metaweb.csv"))
+m3_cp <- filter(m3_meta, n_networks > 0)
+m3_dd <- readRDS(file.path(m3_dir, "dyad_dates.rds"))
+m3_med <- sapply(select(m3_par, b0, b1, b2, r1, mu, sigma), median)
+ab_rhat <- function(x, chain) {
+  n <- length(x) / length(unique(chain))
+  m <- tapply(x, chain, mean); v <- tapply(x, chain, var)
+  sqrt(((n - 1) / n * mean(v) + var(m)) / mean(v))
+}
 ```
+
+1. **Metaweb** as in model 2: one latent bipartite network *M* over all
+   `r length(unique(m3_meta$plant))` plants and `r length(unique(m3_meta$pollinator))`
+   bees says which pairs *can* interact, with the nested bipartite
+   block-model prior, shared by all site-years.
+2. **Local links and co-occurrence.** In site-year *k*, a compatible pair
+   interacts with probability ρ<sub>kij</sub>, where
+   logit ρ<sub>kij</sub> = *u*<sub>k</sub> + *r*<sub>1</sub> · log(overlap<sub>kij</sub>).
+   The overlap is the Bhattacharyya coefficient between the two species'
+   activity profiles over the dates sampled in *k* (1: same timing, 0: never
+   active together), so species that do not co-occur cannot interact.
+   *u*<sub>k</sub> ~ N(μ, σ²) is the local density, learned across networks.
+3. **Detection.** A real interaction between plant *i* and bee *j* is
+   recorded on date *t* with probability
+   *d<sub>ijt</sub>* = 1 − exp(−λ<sub>ijt</sub>), with
+   log λ<sub>ijt</sub> = *b*<sub>0</sub> + *b*<sub>1</sub> · log(bee activity<sub>jt</sub>) +
+   *b*<sub>2</sub> · log(plant activity<sub>it</sub>).
+   Both logs are centred, so *b*<sub>1</sub> and *b*<sub>2</sub> are
+   elasticities: how fast the recording rate grows with activity (1 would
+   be proportional). Dates are independent given the link, so a bee that
+   was not flying on a date is not expected to be recorded on it.
+
+Co-occurrence sits in the link, not in detection, on purpose. A version
+without it (section 10) read a pair whose activity periods never overlap as
+"impossible to see" and gave it the prior link probability; ecologically, no
+overlap means the interaction cannot happen.
+
+Priors: *b*, *r*<sub>1</sub>, μ ~ N(0, 2²), σ ~ half-N(0, 1). The sampler
+alternates the metaweb (rgraphtool's `llr_block_state()`, 0.7.2, which takes
+a per-pair log-likelihood ratio, with the local links integrated out), the
+local links, the detection parameters and the density parameters. Four
+chains of 40,000 iterations, the last 20,000 kept, about 50 min each.
 
 ### Parameters
 
-```{r abund-theta, fig.height = 5}
-ab_theta |>
-  filter(iter %% 20 == 0) |>
+```{r m3-trace, fig.height = 6.5}
+m3_par |>
+  filter(iter %% 40 == 0) |>
   select(iter, chain, `b0 (intercept)` = b0, `b1 (bee activity)` = b1,
-         `b2 (plant visitation)` = b2, `Latent links, all networks` = latent_links) |>
+         `b2 (plant activity)` = b2, `r1 (co-occurrence)` = r1,
+         `mu (mean density, logit)` = mu, `sigma (density SD)` = sigma,
+         `Metaweb links, co-occurring pairs` = metaweb_links_cooccurring,
+         `Local links, all networks` = local_links) |>
   pivot_longer(-c(iter, chain)) |>
   ggplot(aes(iter, value, colour = chain)) +
   geom_line(linewidth = 0.3, alpha = 0.8) +
@@ -851,34 +1024,35 @@ ab_theta |>
   scale_colour_manual(values = c("#257de0", "#f47230", "#00b894", "#f2a600"),
                       labels = paste("chain", 1:4)) +
   labs(x = "Iteration (kept part)", y = NULL,
-       title = "Posterior of the detection parameters",
-       subtitle = "Four chains, every 20th kept iteration")
+       title = "Posterior of model 3",
+       subtitle = "Four chains, every 40th kept iteration")
 ```
 
-```{r abund-theta-table}
-ab_rhat <- function(x, chain) {
-  n <- length(x) / length(unique(chain))
-  m <- tapply(x, chain, mean); v <- tapply(x, chain, var)
-  sqrt(((n - 1) / n * mean(v) + var(m)) / mean(v))
-}
-ab_theta |>
-  summarise(across(c(b0, b1, b2, latent_links),
+```{r m3-table}
+m3_tab <- m3_par |>
+  summarise(across(c(b0, b1, b2, r1, mu, sigma, metaweb_links_cooccurring, local_links),
                    list(med = median, lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975),
                         rhat = ~ ab_rhat(.x, chain)))) |>
   pivot_longer(everything(), names_to = c("Parameter", ".value"),
-               names_pattern = "(.*)_(med|lo|hi|rhat)") |>
+               names_pattern = "(.*)_(med|lo|hi|rhat)")
+m3_tab |>
   transmute(Parameter = recode(Parameter, b0 = "b0 (intercept)", b1 = "b1 (bee activity)",
-                               b2 = "b2 (plant visitation)",
-                               latent_links = "Latent links, all networks"),
+                               b2 = "b2 (plant activity)", r1 = "r1 (co-occurrence)",
+                               mu = "mu (mean local density, logit)",
+                               sigma = "sigma (SD of local density)",
+                               metaweb_links_cooccurring = "Metaweb links among co-occurring pairs",
+                               local_links = "Local links, all networks"),
             Median = signif(med, 3), `95% interval` = sprintf("%.3g – %.3g", lo, hi),
             `R-hat` = sprintf("%.3f", rhat))
 ```
 
-```{r abund-curve, fig.height = 3.8}
-th_draws <- ab_theta |> slice_sample(n = 300)
-ma <- mean(log(ab_dd$bee_act)); mb <- mean(log(ab_dd$plant_act))
-qb <- quantile(log(ab_dd$plant_act), c(0.1, 0.5, 0.9))
-act_grid <- exp(seq(quantile(log(ab_dd$bee_act), 0.02), quantile(log(ab_dd$bee_act), 0.98),
+### Detection
+
+```{r m3-curve, fig.height = 3.8}
+th_draws <- m3_par |> slice_sample(n = 300)
+ma <- mean(log(m3_dd$bee_act)); mb <- mean(log(m3_dd$plant_act))
+qb <- quantile(log(m3_dd$plant_act), c(0.1, 0.5, 0.9))
+act_grid <- exp(seq(quantile(log(m3_dd$bee_act), 0.02), quantile(log(m3_dd$bee_act), 0.98),
                     length.out = 80))
 curve_df <- bind_rows(lapply(seq_along(qb), function(k) {
   lam <- outer(th_draws$b0 + th_draws$b2 * (qb[k] - mb), rep(1, length(act_grid))) +
@@ -889,8 +1063,8 @@ curve_df <- bind_rows(lapply(seq_along(qb), function(k) {
          hi = apply(d, 2, quantile, 0.975))
 })) |>
   mutate(plant = factor(plant, levels = names(qb),
-                        labels = c("rarely visited plant (10%)", "median plant",
-                                   "much-visited plant (90%)")))
+                        labels = c("low plant activity (10%)", "median plant",
+                                   "high plant activity (90%)")))
 ggplot(curve_df, aes(bee_act, med, colour = plant, fill = plant)) +
   geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.2, colour = NA) +
   geom_line(linewidth = 0.8) +
@@ -905,12 +1079,12 @@ ggplot(curve_df, aes(bee_act, med, colour = plant, fill = plant)) +
 
 ### Does it fit better?
 
-The same check as section 3.3, now with each recorded pair's own dates and
-activities: under the abundance model, the number of dates a recorded pair is
-seen on follows from its per-date detection probabilities.
+The check of section 3.3, now with each recorded pair's own dates and
+activities: under model 3, the number of dates a recorded pair is seen on
+follows from its per-date detection probabilities.
 
-```{r abund-ppc-calc}
-rec_dd <- ab_dd |> group_by(dyad) |> filter(sum(det) > 0) |> ungroup()
+```{r m3-ppc-calc}
+rec_dd <- m3_dd |> group_by(dyad) |> filter(sum(det) > 0) |> ungroup()
 rec_pairs <- rec_dd |>
   group_by(dyad) |>
   summarise(n = n(), x = sum(det), za = mean(za), zb = mean(zb), .groups = "drop")
@@ -934,22 +1108,21 @@ ppc_abund <- function(draws_th) {
   bind_rows(out)
 }
 stopifnot(all(table(rec_dd$dyad) == rec_pairs$n[match(as.numeric(names(table(rec_dd$dyad))), rec_pairs$dyad)]))
-ab_ppc <- ppc_abund(slice_sample(ab_theta, n = 100))
+m3_ppc <- ppc_abund(slice_sample(m3_par, n = 100))
 beta_pred <- lapply(1:6, function(n) rowMeans(matrix(
   sapply(seq_len(nrow(draws)), function(i) pred_x(n, draws$alpha[i], draws$beta[i])), nrow = n)))
 ```
 
-```{r abund-ppc, fig.height = 3.8}
+```{r m3-ppc, fig.height = 3.8}
 bind_rows(lapply(3:5, function(n) {
   rp <- rec_pairs |> filter(n == !!n)
-  ab <- Reduce(`+`, ab_ppc$prob[ab_ppc$n == n]) / nrow(rp)
   tibble(n_dates = paste(n, "sampling dates"), x = 1:n,
          `Recorded pairs` = as.numeric(table(factor(rp$x, levels = 1:n))) / nrow(rp),
-         `Pooled Beta (model 1)` = beta_pred[[n]],
-         `Abundance model` = ab)
+         `Model 1 (Beta)` = beta_pred[[n]],
+         `Model 3` = Reduce(`+`, m3_ppc$prob[m3_ppc$n == n]) / nrow(rp))
 })) |>
   pivot_longer(-c(n_dates, x)) |>
-  mutate(name = factor(name, levels = c("Recorded pairs", "Pooled Beta (model 1)", "Abundance model"))) |>
+  mutate(name = factor(name, levels = c("Recorded pairs", "Model 1 (Beta)", "Model 3"))) |>
   ggplot(aes(factor(x), value, fill = name)) +
   geom_col(position = position_dodge(width = 0.8), width = 0.75, colour = "white", linewidth = 0.4) +
   facet_wrap(~n_dates, scales = "free_x") +
@@ -960,24 +1133,23 @@ bind_rows(lapply(3:5, function(n) {
 ```
 
 The overall distribution only says so much. The sharper test is whether
-pairs of active species are seen on more dates, which the Beta model cannot
-express (it gives every pair the same detection distribution):
+pairs of active species are seen on more dates, which the Beta models cannot
+express (they give every pair the same detection distribution):
 
-```{r abund-ppc-activity, fig.height = 3.8}
-ab_ppc$p_multi <- vapply(ab_ppc$prob, function(p) 1 - p[1], 0)
-by_q <- rec_pairs |>
-  left_join(select(ab_ppc, dyad, p_multi), by = "dyad") |>
+```{r m3-ppc-activity, fig.height = 3.8}
+m3_ppc$p_multi <- vapply(m3_ppc$prob, function(p) 1 - p[1], 0)
+rec_pairs |>
+  left_join(select(m3_ppc, dyad, p_multi), by = "dyad") |>
   mutate(p_beta = vapply(n, function(k) 1 - beta_pred[[k]][1], 0)) |>
   pivot_longer(c(za, zb), names_to = "covariate", values_to = "z") |>
   group_by(covariate) |>
   mutate(quintile = ntile(z, 5)) |>
   group_by(covariate, quintile) |>
-  summarise(`Recorded pairs` = mean(x >= 2), `Pooled Beta (model 1)` = mean(p_beta),
-            `Abundance model` = mean(p_multi), pairs = n(), .groups = "drop") |>
-  mutate(covariate = recode(covariate, za = "by bee activity", zb = "by plant visitation"))
-by_q |>
-  pivot_longer(c(`Recorded pairs`, `Pooled Beta (model 1)`, `Abundance model`)) |>
-  mutate(name = factor(name, levels = c("Recorded pairs", "Pooled Beta (model 1)", "Abundance model"))) |>
+  summarise(`Recorded pairs` = mean(x >= 2), `Model 1 (Beta)` = mean(p_beta),
+            `Model 3` = mean(p_multi), .groups = "drop") |>
+  mutate(covariate = recode(covariate, za = "by bee activity", zb = "by plant activity")) |>
+  pivot_longer(c(`Recorded pairs`, `Model 1 (Beta)`, `Model 3`)) |>
+  mutate(name = factor(name, levels = c("Recorded pairs", "Model 1 (Beta)", "Model 3"))) |>
   ggplot(aes(quintile, value, colour = name)) +
   geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
   facet_wrap(~covariate) +
@@ -988,256 +1160,15 @@ by_q |>
        title = "Repeat records rise with activity")
 ```
 
-### Inferred networks
-
-```{r abund-links, fig.height = 4.4}
-cmp <- networks |>
-  select(site_year, status, n_dates, pooled = links_expected, observed = links_observed) |>
-  left_join(select(ab_networks, site_year, abundance = links_expected), by = "site_year")
-p_cmp <- ggplot(cmp, aes(pooled, abundance, colour = status)) +
-  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_point(size = 2.2, alpha = 0.85, stroke = 0) +
-  scale_colour_manual(values = pal_status) +
-  expand_limits(x = 0, y = 0) +
-  labs(x = "Expected links, pooled Beta model", y = "Expected links, abundance model",
-       title = "Links per network: the two models")
-p_ratio2 <- ggplot(ab_networks, aes(factor(n_dates), ratio)) +
-  geom_boxplot(width = 0.5, outlier.shape = NA, colour = ink_2, fill = NA) +
-  geom_jitter(aes(colour = status), width = 0.12, size = 1.8, alpha = 0.8, stroke = 0) +
-  scale_colour_manual(values = pal_status, guide = "none") +
-  labs(x = "Sampling dates", y = "Expected ÷ recorded links",
-       title = "Abundance model: gap by effort")
-p_cmp + p_ratio2 + plot_layout(widths = c(1.3, 1))
-```
-
-```{r abund-links-table}
-bind_rows(
-  networks |> group_by(Status = status) |>
-    summarise(Model = "Pooled Beta", Recorded = sum(links_observed), Expected = sum(links_expected)),
-  ab_networks |> group_by(Status = status) |>
-    summarise(Model = "Abundance", Recorded = sum(links_observed), Expected = sum(links_expected))
-) |>
-  mutate(`Expected ÷ recorded` = sprintf("%.2f", Expected / Recorded),
-         Expected = round(Expected)) |>
-  arrange(Status, Model)
-```
-
-The same four example networks under the abundance model (compare with
-section 3.4):
-
-```{r abund-matrices, fig.width = 10, fig.height = 13}
-plot_matrix_ab <- function(sy) {
-  d <- ab_pairs |> filter(site_year == sy)
-  plant_ord <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |> pull(plant)
-  pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(-k) |> pull(pollinator)
-  nw <- ab_networks |> filter(site_year == sy)
-  d |>
-    mutate(plant = factor(plant, levels = plant_ord),
-           pollinator = factor(pollinator, levels = pol_ord)) |>
-    ggplot(aes(pollinator, plant)) +
-    geom_tile(aes(fill = prob), colour = "white", linewidth = 0.4) +
-    geom_point(data = ~ filter(.x, n_detected > 0), aes(size = n_detected),
-               colour = ink, stroke = 0) +
-    scale_fill_gradientn(colours = ramp_blue, limits = c(0, 1), name = "P(real interaction)") +
-    scale_size_area(max_size = 2.6, limits = c(0, 6), breaks = 1:5, name = "Dates recorded") +
-    labs(x = NULL, y = NULL,
-         title = sprintf("%s (%s, %d dates)", sy, nw$status, nw$n_dates),
-         subtitle = sprintf("%d recorded links, %.1f expected", nw$links_observed,
-                            nw$links_expected)) +
-    theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 6.5),
-          axis.text.y = element_text(size = 7), panel.grid = element_blank(),
-          legend.position = "right", legend.title = element_text(size = 9))
-}
-(plot_matrix_ab(examples[1]) + plot_matrix_ab(examples[3])) /
-  (plot_matrix_ab(examples[4]) + plot_matrix_ab(examples[2])) +
-  plot_layout(guides = "collect", heights = c(1, 1.4))
-```
-
-```{r abund-convergence}
-tibble(`Pairs differing by > 0.2 between chains` =
-         sprintf("%.1f%%", 100 * mean(ab_pairs$prob_chain_range > 0.2)),
-       `Chain SD of network totals (median)` =
-         sprintf("%.2f links", median(ab_networks$links_expected_chain_sd)))
-```
-
-### Where the inferred links come from
-
-For each unrecorded pair, the abundance model gives the chance that the
-interaction, if real, would have been recorded at least once on the dates
-sampled. If the data were driving the inference, unrecorded pairs that
-should have been seen would get low link probabilities.
-
-```{r abund-source, fig.height = 3.6}
-b_med <- c(median(ab_theta$b0), median(ab_theta$b1), median(ab_theta$b2))
-p_any <- ab_dd |>
-  mutate(d = 1 - exp(-exp(b_med[1] + b_med[2] * za + b_med[3] * zb))) |>
-  group_by(dyad) |> summarise(p_any = 1 - prod(1 - d), .groups = "drop")
-src <- ab_pairs |> filter(n_detected == 0) |> left_join(p_any, by = "dyad") |>
-  mutate(bin = cut(p_any, c(0, 0.05, 0.1, 0.2, 0.4, 1), include.lowest = TRUE,
-                   labels = c("< 5%", "5–10%", "10–20%", "20–40%", "> 40%")))
-src_tab <- src |> group_by(bin) |>
-  summarise(pairs = n(), mean_prob = mean(prob), links = sum(prob), .groups = "drop")
-ggplot(src_tab, aes(bin, mean_prob)) +
-  geom_col(width = 0.6, fill = "#338ced") +
-  geom_text(aes(label = sprintf("%d pairs", pairs)), vjust = -0.5, size = 3, colour = ink_2) +
-  scale_y_continuous(labels = scales::percent, limits = c(0, 1.05)) +
-  labs(x = "P(recorded at least once | real interaction) for the dates sampled",
-       y = "Mean P(real interaction)",
-       title = "Unrecorded pairs: link probability vs how detectable they were")
-```
-
-Unrecorded pairs get high link probabilities across the board, and even pairs
-that should probably have been recorded (more than 40% chance) get
-`r sprintf("%.2f", src_tab$mean_prob[5])` on average. The data cannot be what
-drives this: the block model has settled on high group-level link densities,
-and that prior outweighs moderate evidence against a link.
-
-### What this shows
-
-- **Detection does depend on activity, strongly.** Both elasticities are
-  clearly positive (b<sub>1</sub> ≈ `r sprintf("%.2f", b_med[2])`,
-  b<sub>2</sub> ≈ `r sprintf("%.2f", b_med[3])`: doubling a bee's activity
-  multiplies its recording rate by about
-  `r sprintf("%.2f", 2^b_med[2])`). The model reproduces the steep rise of
-  repeat records with activity, which the Beta model cannot, and fits the
-  overall distribution better at 4–5 dates. The detection part of the model is
-  a clear improvement.
-- **The density of the latent networks is not credible.** The abundance model
-  infers `r format(round(sum(ab_networks$links_expected)), big.mark = ",")`
-  links, `r sprintf("%.1f", sum(ab_networks$links_expected) / sum(ab_networks$links_observed))`×
-  the recorded ones and a connectance of
-  `r sprintf("%.0f%%", 100 * sum(ab_networks$links_expected) / sum(ab_networks$n_pairs))`
-  among the recorded species (Barger.2013: `r round(ab_networks$links_expected[ab_networks$site_year == "Barger.2013"])`
-  of `r ab_networks$n_pairs[ab_networks$site_year == "Barger.2013"]` pairs).
-  Unlike the Beta model, the gap grows with sampling effort, because
-  well-sampled site-years include more rare species whose links are nearly
-  undetectable.
-- **Why:** the recorded pairs pin down how detection *varies* between pairs,
-  but not how many real links go entirely unrecorded. That trade-off
-  (lower detection, denser network) is resolved by the block-model prior,
-  which does not penalise dense latent networks. The pooled Beta model has the
-  same weakness, less visibly.
-- **Phenology is handled the wrong way round.** A pair whose activity periods
-  never overlap has near-zero detection, so the model treats it as
-  "impossible to see" and gives it the prior link probability (the highest
-  bar above). Ecologically, no overlap means the interaction cannot happen.
-
-Until the density problem is fixed, the inferred *link counts* and
-connectances of both models should not be used. What is more robust is the
-detection model itself, and the relative ranking of unrecorded pairs within
-a network.
-
-### What model 4 changes
-
-Three changes address these problems; the next section makes all three at
-once:
-
-1. **Co-occurrence becomes a requirement:** a latent link is only likely
-   where the two species' activity overlaps, instead of low overlap reading
-   as low detectability.
-2. **A shared metaweb,** as in model 2: a pair never recorded together
-   across all 129 networks, although both species are common, is likely a
-   forbidden link, and a pair recorded at other sites is a likely one.
-3. **A learned density:** the share of possible pairs that interact locally
-   becomes a parameter, pooled across networks.
-
-Two other routes were not taken: a fixed prior penalty on the number of
-latent links (rgraphtool implements one for description lengths but does
-not sample with it; section 12 tries one anyway), and real floral surveys
-in place of plant visitation (not in the public data; they arrive in
-section 13).
-
-## 7. Model 4: metaweb, co-occurrence and abundance-driven detection
-
-Sections 5–6 left three gaps: phenological mismatch was read as "hard to
-see" rather than "cannot happen", nothing tied the density of the latent
-networks to data, and each site-year was reconstructed on its own although
-the same species pairs recur across sites and years. This model addresses
-all three at once (`R/reconstruct_metaweb.R`):
-
-1. **Metaweb.** One latent bipartite network *M* over all
-   `r length(unique(read.csv("data/reconstruction_metaweb/metaweb.csv")$plant))` plants
-   and `r length(unique(read.csv("data/reconstruction_metaweb/metaweb.csv")$pollinator))` bees
-   says which pairs *can* interact, with the nested bipartite block-model
-   prior, as in model 2 (section 4). It is shared by all 129 site-years, so a pair recorded anywhere is
-   known to be possible and a pair never recorded despite many good chances
-   becomes unlikely.
-2. **Local links and co-occurrence.** In site-year *k*, a compatible pair
-   interacts with probability ρ<sub>kij</sub>, where
-   logit ρ<sub>kij</sub> = *u*<sub>k</sub> + *r*<sub>1</sub> · log(overlap<sub>kij</sub>).
-   The overlap is the Bhattacharyya coefficient between the two species'
-   activity profiles over the dates sampled in *k* (1: same timing, 0: never
-   active together), so species that do not co-occur cannot interact.
-3. **Density.** *u*<sub>k</sub> is the local density of network *k*, with
-   *u*<sub>k</sub> ~ N(μ, σ²) learned across networks.
-4. **Detection** as in section 6.
-
-Priors: *b*, *r*<sub>1</sub>, μ ~ N(0, 2²), σ ~ half-N(0, 1). The sampler
-alternates the metaweb (rgraphtool `llr_block_state()`, with the local links
-integrated out of its per-pair likelihood ratio), the local links, the
-detection parameters and the density parameters. Four chains of 20,000
-iterations, the last 10,000 kept, about 25 min each.
-
-```{r mw-results}
-mw_dir <- "data/reconstruction_metaweb"
-mw_par <- read.csv(file.path(mw_dir, "params.csv")) |> filter(kept) |>
-  mutate(chain = factor(chain))
-mw_pairs <- read.csv(file.path(mw_dir, "pairs.csv"))
-mw_networks <- read.csv(file.path(mw_dir, "networks.csv")) |>
-  mutate(status = factor(status, levels = names(pal_status)),
-         ratio = links_expected / links_observed)
-mw_meta <- read.csv(file.path(mw_dir, "metaweb.csv"))
-mw_cp <- filter(mw_meta, n_networks > 0)
-mw_med <- sapply(select(mw_par, b0, b1, b2, r1, mu, sigma), median)
-```
-
-### Parameters
-
-```{r mw-trace, fig.height = 6.5}
-mw_par |>
-  filter(iter %% 20 == 0) |>
-  select(iter, chain, `b0 (intercept)` = b0, `b1 (bee activity)` = b1,
-         `b2 (plant visitation)` = b2, `r1 (co-occurrence)` = r1,
-         `mu (mean density, logit)` = mu, `sigma (density SD)` = sigma,
-         `Metaweb links, co-occurring pairs` = metaweb_links_cooccurring,
-         `Local links, all networks` = local_links) |>
-  pivot_longer(-c(iter, chain)) |>
-  ggplot(aes(iter, value, colour = chain)) +
-  geom_line(linewidth = 0.3, alpha = 0.8) +
-  facet_wrap(~name, scales = "free_y", ncol = 2) +
-  scale_colour_manual(values = c("#257de0", "#f47230", "#00b894", "#f2a600"),
-                      labels = paste("chain", 1:4)) +
-  labs(x = "Iteration (kept part)", y = NULL,
-       title = "Posterior of the metaweb model",
-       subtitle = "Four chains, every 20th kept iteration")
-```
-
-```{r mw-table}
-mw_par |>
-  summarise(across(c(b0, b1, b2, r1, mu, sigma, metaweb_links_cooccurring, local_links),
-                   list(med = median, lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975),
-                        rhat = ~ ab_rhat(.x, chain)))) |>
-  pivot_longer(everything(), names_to = c("Parameter", ".value"),
-               names_pattern = "(.*)_(med|lo|hi|rhat)") |>
-  transmute(Parameter = recode(Parameter, b0 = "b0 (intercept)", b1 = "b1 (bee activity)",
-                               b2 = "b2 (plant visitation)", r1 = "r1 (co-occurrence)",
-                               mu = "mu (mean local density, logit)",
-                               sigma = "sigma (SD of local density)",
-                               metaweb_links_cooccurring = "Metaweb links among co-occurring pairs",
-                               local_links = "Local links, all networks"),
-            Median = signif(med, 3), `95% interval` = sprintf("%.3g – %.3g", lo, hi),
-            `R-hat` = sprintf("%.3f", rhat))
-```
-
 ### Co-occurrence
 
-```{r mw-overlap, fig.height = 3.8}
+```{r m3-overlap, fig.height = 3.8}
 ov_grid <- seq(0.15, 1, length.out = 80)
-rho_draws <- mw_par |> slice_sample(n = 300)
+rho_draws <- m3_par |> slice_sample(n = 300)
 rho <- plogis(outer(rho_draws$mu, rep(1, length(ov_grid))) + outer(rho_draws$r1, log(ov_grid)))
 rho_df <- tibble(overlap = ov_grid, med = apply(rho, 2, median),
                  lo = apply(rho, 2, quantile, 0.025), hi = apply(rho, 2, quantile, 0.975))
-ov_bins <- mw_pairs |>
+ov_bins <- m3_pairs |>
   mutate(bin = cut(overlap, c(0, 0.4, 0.6, 0.7, 0.8, 0.9, 0.95, 1), include.lowest = TRUE)) |>
   group_by(bin) |>
   summarise(overlap = median(overlap), pairs = n(), recorded = mean(n_detected > 0),
@@ -1261,79 +1192,54 @@ p_ovb <- ov_bins |>
 p_rho + p_ovb
 ```
 
-### Where the inferred links come from, again
+### Where the inferred links come from
 
-```{r mw-source, fig.height = 3.8}
-p_any_mw <- ab_dd |>
-  mutate(d = 1 - exp(-exp(mw_med["b0"] + mw_med["b1"] * za + mw_med["b2"] * zb))) |>
+For each pair, model 3 gives the chance that the interaction, if real,
+would have been recorded at least once on the dates sampled (its
+detectability). If the data drive the inference, unrecorded pairs that
+should have been seen get low link probabilities.
+
+```{r m3-source, fig.height = 3.8}
+p_any3 <- m3_dd |>
+  mutate(d = 1 - exp(-exp(m3_med["b0"] + m3_med["b1"] * za + m3_med["b2"] * zb))) |>
   group_by(dyad) |> summarise(p_any = 1 - prod(1 - d), .groups = "drop")
 bins <- c(0, 0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1)
 bin_lab <- c("< 5%", "5–10%", "10–20%", "20–40%", "40–60%", "60–80%", "> 80%")
-src_cmp <- bind_rows(
-  ab_pairs |> left_join(p_any, by = "dyad") |> mutate(model = "Abundance model (model 3)"),
-  mw_pairs |> left_join(p_any_mw, by = "dyad") |> mutate(model = "Metaweb model")
-) |>
+src3 <- m3_pairs |> left_join(p_any3, by = "dyad") |>
   mutate(bin = cut(p_any, bins, include.lowest = TRUE, labels = bin_lab)) |>
-  group_by(model, bin) |>
+  group_by(bin) |>
   summarise(pairs = n(), detectability = mean(p_any), recorded = mean(n_detected > 0),
-            unrec_prob = mean(prob[n_detected == 0]), links = sum(prob), .groups = "drop")
-ggplot(src_cmp, aes(bin, unrec_prob, fill = model)) +
-  geom_col(position = position_dodge(width = 0.8), width = 0.75, colour = "white", linewidth = 0.4) +
-  scale_fill_manual(values = unname(pal_link[1:2])) +
-  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
-  labs(x = "P(recorded at least once | real interaction), each model's own detection",
-       y = "Mean P(real interaction)",
-       title = "Unrecorded pairs: link probability vs how detectable they were")
-```
-
-```{r mw-calibration, fig.height = 3.8}
-src_cmp |>
-  ggplot(aes(detectability, recorded, colour = model)) +
+            unrec_prob = mean(prob[n_detected == 0]), .groups = "drop")
+p_src <- ggplot(src3, aes(bin, unrec_prob)) +
+  geom_col(width = 0.6, fill = "#338ced") +
+  geom_text(aes(label = pairs), vjust = -0.5, size = 2.8, colour = ink_2) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1.05)) +
+  labs(x = "Detectability if real", y = "Mean P(real interaction)",
+       title = "Unrecorded pairs", subtitle = "Numbers: pairs in the bin") +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+p_cal <- ggplot(src3, aes(detectability, recorded)) +
   geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_line(linewidth = 0.8) + geom_point(aes(size = pairs)) +
-  scale_colour_manual(values = unname(pal_link[1:2])) +
+  geom_line(colour = "#257de0", linewidth = 0.8) + geom_point(aes(size = pairs), colour = "#257de0") +
   scale_size_area(max_size = 4, guide = "none") +
   coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
-  labs(x = "Mean detectability of the bin (if every pair interacted)",
-       y = "Share of pairs recorded",
+  labs(x = "Mean detectability of the bin", y = "Share of pairs recorded",
        title = "Recorded share vs detectability",
-       subtitle = "On the dashed line, every pair would be a real interaction")
-```
-
-### Repeat records
-
-```{r mw-ppc, fig.height = 3.8}
-mw_ppc <- ppc_abund(slice_sample(mw_par, n = 100))
-bind_rows(lapply(3:5, function(n) {
-  rp <- rec_pairs |> filter(n == !!n)
-  tibble(n_dates = paste(n, "sampling dates"), x = 1:n,
-         `Recorded pairs` = as.numeric(table(factor(rp$x, levels = 1:n))) / nrow(rp),
-         `Abundance model (model 3)` = Reduce(`+`, ab_ppc$prob[ab_ppc$n == n]) / nrow(rp),
-         `Metaweb model` = Reduce(`+`, mw_ppc$prob[mw_ppc$n == n]) / nrow(rp))
-})) |>
-  pivot_longer(-c(n_dates, x)) |>
-  mutate(name = factor(name, levels = c("Recorded pairs", "Abundance model (model 3)",
-                                        "Metaweb model"))) |>
-  ggplot(aes(factor(x), value, fill = name)) +
-  geom_col(position = position_dodge(width = 0.8), width = 0.75, colour = "white", linewidth = 0.4) +
-  facet_wrap(~n_dates, scales = "free_x") +
-  scale_fill_manual(values = unname(pal_link)) +
-  scale_y_continuous(labels = scales::percent) +
-  labs(x = "Dates on which the pair was recorded", y = "Share of recorded pairs",
-       title = "Recorded pairs: how many dates they were seen on")
+       subtitle = "On the dashed line, every pair would be real")
+p_src + p_cal
 ```
 
 ### The metaweb
 
-```{r mw-metaweb, fig.height = 3.8}
-mw_cp |>
+```{r m3-metaweb, fig.height = 3.8}
+bind_rows(mutate(mb_cp, model = "2. Metaweb"), mutate(m3_cp, model = "3. Metaweb + abundance")) |>
   mutate(nk = cut(n_networks, c(0, 1, 2, 4, 8, 16, 200),
                   labels = c("1", "2", "3–4", "5–8", "9–16", "> 16")),
          recorded = if_else(n_recorded > 0, "Recorded somewhere", "Never recorded")) |>
-  group_by(nk, recorded) |>
+  group_by(model, nk, recorded) |>
   summarise(prob = mean(prob), pairs = n(), .groups = "drop") |>
   ggplot(aes(nk, prob, colour = recorded, group = recorded)) +
   geom_line(linewidth = 0.8) + geom_point(aes(size = pairs)) +
+  facet_wrap(~model) +
   scale_colour_manual(values = unname(pal_link[1:2])) +
   scale_size_area(max_size = 4, guide = "none") +
   scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
@@ -1343,120 +1249,120 @@ mw_cp |>
 
 ### Inferred networks
 
-```{r mw-links-table}
-bind_rows(
-  networks |> group_by(Status = status) |>
-    summarise(Model = "1. Pooled Beta", Recorded = sum(links_observed), Expected = sum(links_expected)),
-  mb_networks |> group_by(Status = status) |>
-    summarise(Model = "2. Metaweb + Beta", Recorded = sum(links_observed), Expected = sum(links_expected)),
-  ab_networks |> group_by(Status = status) |>
-    summarise(Model = "3. Abundance", Recorded = sum(links_observed), Expected = sum(links_expected)),
-  mw_networks |> group_by(Status = status) |>
-    summarise(Model = "4. Metaweb + abundance", Recorded = sum(links_observed), Expected = sum(links_expected))
-) |>
+```{r m3-links-table}
+nets_all <- list(`1. Pooled Beta` = networks, `2. Metaweb` = mb_networks,
+                 `3. Metaweb + abundance` = m3_networks)
+bind_rows(nets_all, .id = "Model") |>
+  group_by(Status = status, Model) |>
+  summarise(Recorded = sum(links_observed), Expected = sum(links_expected),
+            Pairs = sum(n_pairs), .groups = "drop") |>
   mutate(`Expected ÷ recorded` = sprintf("%.2f", Expected / Recorded),
+         Connectance = sprintf("%.0f%%", 100 * Expected / Pairs),
          Expected = round(Expected)) |>
+  select(-Pairs) |>
   arrange(Status, Model)
 ```
 
-```{r mw-links, fig.height = 4.2}
-ggplot(mw_networks, aes(factor(n_dates), ratio)) +
+```{r m3-links, fig.height = 4.2}
+m3_cmp <- mb_networks |>
+  select(site_year, status, m2 = links_expected) |>
+  left_join(select(m3_networks, site_year, m3 = links_expected), by = "site_year")
+p_m3a <- ggplot(m3_cmp, aes(m2, m3, colour = status)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_point(size = 2.2, alpha = 0.85, stroke = 0) +
+  scale_colour_manual(values = pal_status) +
+  expand_limits(x = 0, y = 0) +
+  labs(x = "Expected links, model 2", y = "Expected links, model 3",
+       title = "Links per network")
+p_m3b <- ggplot(m3_networks, aes(factor(n_dates), ratio)) +
   geom_boxplot(width = 0.5, outlier.shape = NA, colour = ink_2, fill = NA) +
   geom_jitter(aes(colour = status), width = 0.12, size = 1.8, alpha = 0.8, stroke = 0) +
-  scale_colour_manual(values = pal_status) +
-  labs(x = "Sampling dates", y = "Expected ÷ recorded links",
-       title = "Metaweb model: gap by effort")
+  scale_colour_manual(values = pal_status, guide = "none") +
+  labs(x = "Sampling dates", y = "Expected ÷ recorded links", title = "Model 3: gap by effort")
+p_m3a + p_m3b + plot_layout(widths = c(1.3, 1))
 ```
 
-```{r mw-matrices, fig.width = 10, fig.height = 13}
-plot_matrix_mw <- function(sy) {
-  d <- mw_pairs |> filter(site_year == sy)
-  plant_ord <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |> pull(plant)
-  pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(-k) |> pull(pollinator)
-  nw <- mw_networks |> filter(site_year == sy)
-  d |>
-    mutate(plant = factor(plant, levels = plant_ord),
-           pollinator = factor(pollinator, levels = pol_ord)) |>
-    ggplot(aes(pollinator, plant)) +
-    geom_tile(aes(fill = prob), colour = "white", linewidth = 0.4) +
-    geom_point(data = ~ filter(.x, n_detected > 0), aes(size = n_detected),
-               colour = ink, stroke = 0) +
-    scale_fill_gradientn(colours = ramp_blue, limits = c(0, 1), name = "P(real interaction)") +
-    scale_size_area(max_size = 2.6, limits = c(0, 6), breaks = 1:5, name = "Dates recorded") +
-    labs(x = NULL, y = NULL,
-         title = sprintf("%s (%s, %d dates)", sy, nw$status, nw$n_dates),
-         subtitle = sprintf("%d recorded links, %.1f expected", nw$links_observed,
-                            nw$links_expected)) +
-    theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 6.5),
-          axis.text.y = element_text(size = 7), panel.grid = element_blank(),
-          legend.position = "right", legend.title = element_text(size = 9))
-}
-(plot_matrix_mw(examples[1]) + plot_matrix_mw(examples[3])) /
-  (plot_matrix_mw(examples[4]) + plot_matrix_mw(examples[2])) +
+The four example networks of section 3.4 under model 3:
+
+```{r m3-matrices, fig.width = 10, fig.height = 13}
+(plot_matrix(examples[1], m3_pairs, m3_networks) + plot_matrix(examples[3], m3_pairs, m3_networks)) /
+  (plot_matrix(examples[4], m3_pairs, m3_networks) + plot_matrix(examples[2], m3_pairs, m3_networks)) +
   plot_layout(guides = "collect", heights = c(1, 1.4))
 ```
 
-```{r mw-convergence}
+```{r m3-convergence}
 tibble(`Local pairs differing by > 0.2 between chains` =
-         sprintf("%.1f%%", 100 * mean(mw_pairs$prob_chain_range > 0.2)),
+         sprintf("%.1f%%", 100 * mean(m3_pairs$prob_chain_range > 0.2)),
        `Metaweb pairs differing by > 0.2 between chains` =
-         sprintf("%.1f%%", 100 * mean(mw_cp$prob_chain_range > 0.2)),
+         sprintf("%.1f%%", 100 * mean(m3_cp$prob_chain_range > 0.2)),
        `Chain SD of network totals (median)` =
-         sprintf("%.2f links", median(mw_networks$links_expected_chain_sd)))
+         sprintf("%.2f links", median(m3_networks$links_expected_chain_sd)))
 ```
 
 ### What this shows
 
-- **The three fixes work as intended.**
-  - *Co-occurrence:* *r*<sub>1</sub> ≈ `r sprintf("%.1f", mw_med["r1"])`, so
-    a compatible pair interacts with probability roughly proportional to
-    overlap<sup>`r sprintf("%.1f", mw_med["r1"])`</sup>. Unrecorded pairs
-    with little overlap now get the *lowest* link probabilities, not the
-    highest.
-  - *Metaweb:* a pair never recorded together gets a lower metaweb
-    probability the more site-years it had to show up: about 0.76 after one
-    site-year, falling to 0.07 for the few pairs together in more than 16.
-  - *Ordering:* unrecorded pairs now lose link probability steadily as their
-    detectability rises.
-- **The networks are still dense, and this time the data seem to support
-  it.**
-  - The model infers `r format(round(sum(mw_networks$links_expected)), big.mark = ",")`
-    local links (`r sprintf("%.1f", sum(mw_networks$links_expected) / sum(mw_networks$links_observed))`×
-    recorded, connectance `r sprintf("%.0f%%", 100 * sum(mw_networks$links_expected) / sum(mw_networks$n_pairs))`),
-    down from 3.8× and 90% under model 3.
-  - The local density is close to saturated: μ ≈ `r sprintf("%.1f", mw_med["mu"])`,
-    so a compatible pair that fully overlaps almost always interacts.
-  - About 80% of co-occurring pairs are metaweb links. Most are pairs that
-    were together in only one or two site-years, where "never recorded" is
-    weak evidence.
-  - The calibration plot shows why: binned by detectability, the share of
-    pairs recorded is 80–100% of the bin's detectability. Abundance alone
-    nearly explains which co-occurring pairs get recorded and which do not.
-  - The number of dates each recorded pair was seen on does not argue for
-    sparser networks. Both abundance-driven models already predict slightly
-    *more* repeat records than observed, which points to even lower or more
-    uneven detection, not fewer links.
-- **Density is only weakly identified.** Detection level (*b*<sub>0</sub>)
-  and network density trade off: lower detection allows more unrecorded
-  links. This model sits at slightly higher detection than model 3
-  (*b*<sub>0</sub> = −3.18 vs −3.38) and correspondingly fewer links, but
-  nothing in the model pins the level down independently. Separating the
-  two needs independent information on detection: floral
-  abundance per species and date (the public hedgerow data only have site
-  diversity), or an informative prior on density.
-- **Convergence:** totals and parameters agree between chains (R-hat ≤ 1.03
-  for the parameters, 1.09 for metaweb links). Individual metaweb pairs mix
-  slowly (`r sprintf("%.0f%%", 100 * mean(mw_cp$prob_chain_range > 0.2))`
-  differ by more than 0.2 between chains), so pair-level metaweb
-  probabilities need longer runs before being used.
+```{r m3-facts}
+m3_fl <- a_fits$plant$fixef[["fl_in"]]
+m3_rh <- setNames(m3_tab$rhat, m3_tab$Parameter)
+m3_3a <- read.csv("data/reconstruction_metaweb/networks.csv")
+m3_cor3a <- cor(m3_networks$links_expected, m3_3a$links_expected[match(m3_networks$site_year, m3_3a$site_year)])
+m3_never <- function(cp, sel) mean(cp$prob[cp$n_recorded == 0 & sel(cp$n_networks)])
+```
 
-## 8. Sampling effort and the gap
+- **Detection depends on activity and bloom.** *b*<sub>1</sub> ≈
+  `r sprintf("%.2f", m3_med["b1"])`: doubling a bee's activity multiplies its
+  recording rate by about `r sprintf("%.1f", 2^m3_med["b1"])`. On the plant
+  side (*b*<sub>2</sub> ≈ `r sprintf("%.2f", m3_med["b2"])`), bloom multiplies a
+  plant's expected visits by `r sprintf("%.1f", exp(m3_fl))`, so the links of a
+  plant in bloom are recorded at about `r sprintf("%.1f", exp(m3_med["b2"] * m3_fl))`
+  times the rate of the same plant out of the quadrats. The model reproduces
+  the rise of repeat records with activity, which the Beta models cannot.
+- **Co-occurrence and the metaweb work as intended.** *r*<sub>1</sub> ≈
+  `r sprintf("%.1f", m3_med["r1"])`, so a compatible pair interacts with
+  probability roughly proportional to
+  overlap<sup>`r sprintf("%.1f", m3_med["r1"])`</sup>, and unrecorded pairs with
+  little overlap get the lowest link probabilities. A pair never recorded
+  together has a metaweb probability of about
+  `r sprintf("%.2f", m3_never(m3_cp, function(n) n == 1))` after one shared
+  site-year and `r sprintf("%.2f", m3_never(m3_cp, function(n) n > 16))` after
+  more than 16. Unrecorded pairs lose link probability steadily as their
+  detectability rises.
+- **The networks are denser than under model 2:**
+  `r format(round(sum(m3_networks$links_expected)), big.mark = ",")` local links,
+  `r sprintf("%.1f", sum(m3_networks$links_expected) / sum(m3_networks$links_observed))`×
+  the recorded ones (connectance
+  `r sprintf("%.0f%%", 100 * sum(m3_networks$links_expected) / sum(m3_networks$n_pairs))`),
+  against `r sprintf("%.1f", sum(mb_networks$links_expected) / sum(mb_networks$links_observed))`×
+  and `r sprintf("%.0f%%", 100 * sum(mb_networks$links_expected) / sum(mb_networks$n_pairs))`.
+  The local density is close to saturated (μ ≈ `r sprintf("%.1f", m3_med["mu"])`),
+  and `r sprintf("%.0f%%", 100 * mean(m3_cp$prob))` of co-occurring pairs are
+  metaweb links (model 2: `r sprintf("%.0f%%", 100 * mean(mb_cp$prob))`). Binned
+  by detectability, the share of pairs recorded is most of the bin's
+  detectability: activity explains much of which co-occurring pairs go
+  unrecorded, so the model reads most non-records as missed links rather
+  than absent ones. Detection level and density trade off, and nothing here
+  pins the level down.
+- **Bloom changes when links are detectable, not how many there are.**
+  Links per network correlate at `r sprintf("%.3f", m3_cor3a)` with the same
+  model fitted with visitation only (variant 3a, section 10), and the total
+  is the same. What bloom improves is the prediction of which dates a link
+  is recorded on (section 8).
+- **Convergence is good for parameters, not for single pairs.** R-hat is at
+  most `r sprintf("%.2f", max(m3_rh[c("b0", "b1", "b2", "r1", "mu", "sigma")]))` for
+  the parameters and `r sprintf("%.2f", m3_rh["local_links"])` for the total
+  of local links, but `r sprintf("%.2f", m3_rh["metaweb_links_cooccurring"])`
+  for the number of metaweb links, and
+  `r sprintf("%.0f%%", 100 * mean(m3_cp$prob_chain_range > 0.2))` of metaweb
+  pairs differ by more than 0.2 between chains, even at twice the run length
+  of the earlier metaweb fits. Network totals are reliable; pair-level
+  metaweb probabilities are not yet.
 
-Under the pooled Beta model, the gap between inferred and recorded links
-narrowed with the number of sampling dates (section 3.4), a useful check that
-more data resolve more pairs. Under the abundance-driven models the gap
-*widens* with dates (sections 6 and 7). Dates are the wrong measure of
-effort once detection depends on abundance:
+## 7. Sampling effort and the gap
+
+Under model 1, the gap between inferred and recorded links narrowed with the
+number of sampling dates (section 3.4), a useful check that more data
+resolve more pairs. Under model 3 it does not (section 6). Dates are the
+wrong measure of effort once detection depends on abundance:
 
 - more dates mostly add rare species: networks with 5 dates have about 105
   pairs per network involving a species collected once, those with 3 dates
@@ -1464,8 +1370,8 @@ effort once detection depends on abundance:
 - a species collected once in 5 dates is rarer than one collected once in 3,
   so its per-date detection is lower, and the extra dates are offset; the
   total chance of recording its links is set by that single specimen, not by
-  the dates. The Beta model gives every pair the same per-date detection, so
-  it credits every extra date as new evidence about every pair.
+  the dates. The Beta models give every pair the same per-date detection, so
+  they credit every extra date as new evidence about every pair.
 
 With effort measured per pair, as the specimens collected of its rarer
 species, the gap closes towards 1 in every model:
@@ -1475,15 +1381,14 @@ bee_n <- spec |> count(site_year = SiteYear, pollinator = GenusSpecies, name = "
 plant_n <- spec |> count(site_year = SiteYear, plant = PlantGenusSpecies, name = "plant_n")
 eff_lab <- c("1", "2", "3–4", "5–8", "9–16", "> 16")
 effort <- bind_rows(
-  mutate(select(pairs, site_year, plant, pollinator, prob, n_detected), model = "Pooled Beta"),
-  mutate(select(mb_pairs, site_year, plant, pollinator, prob, n_detected), model = "Metaweb Beta"),
-  mutate(select(ab_pairs, site_year, plant, pollinator, prob, n_detected), model = "Abundance"),
-  mutate(select(mw_pairs, site_year, plant, pollinator, prob, n_detected), model = "Metaweb")
+  mutate(select(pairs, site_year, plant, pollinator, prob, n_detected), model = "1. Pooled Beta"),
+  mutate(select(mb_pairs, site_year, plant, pollinator, prob, n_detected), model = "2. Metaweb"),
+  mutate(select(m3_pairs, site_year, plant, pollinator, prob, n_detected), model = "3. Metaweb + abundance")
 ) |>
   left_join(bee_n, by = c("site_year", "pollinator")) |>
   left_join(plant_n, by = c("site_year", "plant")) |>
   mutate(effort = cut(pmin(bee_n, plant_n), c(0, 1, 2, 4, 8, 16, Inf), labels = eff_lab),
-         model = factor(model, levels = c("Pooled Beta", "Metaweb Beta", "Abundance", "Metaweb"))) |>
+         model = factor(model, levels = names(nets_all))) |>
   group_by(model, effort) |>
   summarise(pairs = n(), recorded = sum(n_detected > 0), expected = sum(prob),
             ratio = expected / recorded, .groups = "drop")
@@ -1493,7 +1398,7 @@ effort <- bind_rows(
 effort |>
   select(effort, model, pairs, recorded, ratio) |>
   pivot_wider(names_from = model, values_from = ratio) |>
-  mutate(across(c(`Pooled Beta`, `Metaweb Beta`, Abundance, Metaweb), ~ sprintf("%.2f", .x))) |>
+  mutate(across(all_of(names(nets_all)), ~ sprintf("%.2f", .x))) |>
   rename(`Specimens of the rarer species` = effort, Pairs = pairs, `Recorded links` = recorded)
 ```
 
@@ -1507,19 +1412,14 @@ ggplot(effort, aes(effort, ratio, colour = model, group = model)) +
        title = "The gap closes as the species in a pair are better sampled")
 ```
 
-The check still holds, but it now says something different from section 3.4:
-what is known about a species' links depends on how many of its individuals
+What is known about a species' links depends on how many of its individuals
 were caught, not on how many times the site was visited. Pairs involving a
-species collected once or twice (`r format(sum(effort$pairs[effort$model == "Metaweb" & effort$effort %in% c("1", "2")]), big.mark = ",")`
-of `r format(sum(effort$pairs[effort$model == "Metaweb"]), big.mark = ",")` pairs)
+species collected once or twice (`r format(sum(effort$pairs[effort$model == "3. Metaweb + abundance" & effort$effort %in% c("1", "2")]), big.mark = ",")`
+of `r format(sum(effort$pairs[effort$model == "3. Metaweb + abundance"]), big.mark = ",")` pairs)
 are where the models disagree most, and where the inferred links are least
 constrained by data.
 
-## 9. Held-out sampling dates
-
-```{r holdout-setup, include = FALSE}
-source("R/holdout.R")
-```
+## 8. Held-out sampling dates
 
 A direct test of the reconstructions: remove one sampling date, chosen at
 random, from each of the `r nrow(holdout_dates(spec))` site-years with four or more dates;
@@ -1529,30 +1429,55 @@ each model which pairs should be recorded on the removed date. For a pair,
 P(recorded on held-out date) = P(link | other dates) × P(detected on that date | link),
 
 with detection from each model's own posterior: the Beta posterior of the
-pair's missed rate for the two Beta models (1 and 2), and the activity
-predicted for that date (seasonal curves, without its counts) for the two
-abundance-driven models (3 and 4). "Recorded only" is the observed network (recorded pairs are links,
-nothing else is) with the abundance model's detection. Pipeline:
-`R/holdout.R`, `ECO_HOLDOUT=1`, `R/holdout_check.R`.
+pair's missed rate for models 1 and 2, and for model 3 the activities
+predicted for that date (seasonal curves and that date's floral survey,
+without its netting). Model 4 also uses the pair's strength, and its
+predictions are averaged over stored posterior states. "Observed network"
+takes the recorded pairs as the only links, with model 3's detection. Pipeline: `R/holdout.R`,
+`ECO_HOLDOUT=1`, `R/holdout_check.R`.
+
+**Scoring given the species.** The models describe links among the species
+of a site-year. They say nothing about whether a species turns up on a
+given date, and most of the misses on a held-out date come from exactly
+that. So each pair is scored only if both its plant and its bee were netted
+on the held-out date, and its prediction is conditioned on that:
+
+P(recorded | both netted) = *p* / (*p* + (1 − *p*) *A B*),
+
+where *p* is the unconditional prediction, *A* the chance that the bee is
+recorded with another of its plants and *B* the chance that the plant is
+recorded with another of its bees (both from the same model, treating pairs
+as independent). A model is judged only on pairs it could predict in
+principle. The unconditional scores are kept below as a check on the
+species level.
 
 ```{r holdout-data}
-source("R/holdout.R")
-ho_models <- c("Recorded only", "Pooled Beta", "Metaweb Beta", "Abundance", "Metaweb")
-ho_pal <- pal_model[ho_models]
-ho_sum <- read.csv("data/holdout_check/summary.csv") |>
-  filter(model %in% ho_models) |> mutate(model = factor(model, levels = ho_models))
-ho_pairs <- read.csv("data/holdout_check/pairs.csv") |>
-  filter(model %in% ho_models) |> mutate(model = factor(model, levels = ho_models))
-ho_counts <- as.integer(readLines("data/holdout_check/counts.txt"))
+ho_read <- function(f) read.csv(f) |>
+  filter(model %in% names(ho_lab)) |>
+  mutate(model = factor(ho_lab[model], levels = ho_lab))
+ho_sum <- ho_read("data/holdout_check/summary_conditional.csv")
+ho_unc <- ho_read("data/holdout_check/summary.csv")
+ho_pairs <- ho_read("data/holdout_check/pairs.csv")
+ho_cond <- filter(ho_pairs, both_caught)
+ho_counts <- setNames(as.integer(readLines("data/holdout_check/counts.txt")),
+                      c("dates", "records", "new_species", "pairs", "pairs_both", "records_both"))
 ho_h <- holdout_dates(spec)
 spec_train <- spec |> anti_join(ho_h, by = c("SiteYear", "Date"))
-ho_eff <- ho_pairs |>
+ho_eff <- ho_cond |>
   left_join(count(spec_train, site_year = SiteYear, pollinator = GenusSpecies, name = "bee_n"),
             by = c("site_year", "pollinator")) |>
   left_join(count(spec_train, site_year = SiteYear, plant = PlantGenusSpecies, name = "plant_n"),
             by = c("site_year", "plant")) |>
   mutate(effort = cut(pmin(bee_n, plant_n), c(0, 1, 2, 4, 8, Inf),
                       labels = c("1", "2", "3–4", "5–8", "> 8")))
+ho_get <- function(m, cls, what = "predicted") ho_sum[[what]][ho_sum$model == m & ho_sum$pair_class == cls]
+ho_unc_get <- function(m, cls, what = "predicted") ho_unc[[what]][ho_unc$model == m & ho_unc$pair_class == cls]
+# where each model's unconditional predictions fall
+ho_where <- ho_pairs |>
+  filter(model != "Observed network") |>
+  group_by(model) |>
+  summarise(total = sum(p_rec), both = sum(p_rec[both_caught]), .groups = "drop")
+ho_where_get <- function(m, what) ho_where[[what]][ho_where$model == m]
 ```
 
 ```{r holdout-table}
@@ -1561,8 +1486,8 @@ ho_sum |>
   arrange(pair_class, model) |>
   transmute(Pairs = pair_class, Model = model, n = pairs, `Recorded on held-out date` = recorded,
             Predicted = sprintf("%.1f", predicted),
-            `Log score (per pair)` = sprintf("%.4f", log_score),
-            Brier = sprintf("%.4f", brier), AUC = sprintf("%.3f", auc))
+            `Log score (per pair)` = sprintf("%.3f", log_score),
+            Brier = sprintf("%.3f", brier), AUC = sprintf("%.3f", auc))
 ```
 
 ```{r holdout-counts, fig.height = 3.8}
@@ -1572,536 +1497,361 @@ ho_sum |>
   geom_col(width = 0.7) +
   geom_hline(aes(yintercept = recorded), colour = ink, linetype = 2, linewidth = 0.5) +
   facet_wrap(~pair_class, scales = "free_y") +
-  scale_fill_manual(values = ho_pal, guide = "none") +
+  scale_fill_manual(values = pal_model, guide = "none") +
   labs(x = NULL, y = "Pairs recorded on the held-out date",
-       title = "Predicted (bars) and actual (dashed) records on the held-out dates") +
+       title = "Predicted (bars) and actual (dashed) records, given both species were netted") +
   theme(axis.text.x = element_text(angle = 20, hjust = 1))
 ```
 
 ```{r holdout-calibration, fig.height = 4}
-ho_pairs |>
-  filter(pair_class == "Not recorded before", model != "Recorded only") |>
+ho_cond |>
+  filter(model != "Observed network") |>
   group_by(model) |>
-  mutate(bin = ntile(p_rec, 8)) |>
+  mutate(bin = ntile(p_cond, 8)) |>
   group_by(model, bin) |>
-  summarise(predicted = mean(p_rec), observed = mean(y), pairs = n(), .groups = "drop") |>
+  summarise(predicted = mean(p_cond), observed = mean(y), pairs = n(), .groups = "drop") |>
   ggplot(aes(predicted, observed, colour = model)) +
   geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
   geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
-  scale_colour_manual(values = ho_pal) +
-  labs(x = "Predicted P(recorded on held-out date), octile mean",
+  scale_colour_manual(values = pal_model) +
+  labs(x = "Predicted P(recorded | both species netted), octile mean",
        y = "Share recorded",
-       title = "New pairs: calibration",
-       subtitle = "Pairs not recorded on the other dates; octiles of each model's prediction")
+       title = "Calibration, given both species were netted",
+       subtitle = "All pairs of species netted on the held-out date; octiles of each model's prediction")
 ```
 
 ```{r holdout-effort, fig.height = 4}
 ho_eff |>
-  filter(pair_class == "Not recorded before") |>
-  group_by(model, effort) |>
-  summarise(predicted = sum(p_rec), observed = sum(y), .groups = "drop") |>
+  filter(model != "Observed network") |>
+  group_by(model, pair_class, effort) |>
+  summarise(predicted = sum(p_cond), observed = sum(y), .groups = "drop") |>
   ggplot(aes(effort, predicted / observed, colour = model, group = model)) +
   geom_hline(yintercept = 1, colour = ink_2, linetype = 2, linewidth = 0.4) +
   geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
-  scale_colour_manual(values = ho_pal) +
+  facet_wrap(~pair_class) +
+  scale_colour_manual(values = pal_model) +
   scale_y_log10() +
   labs(x = "Specimens of the pair's rarer species on the other dates",
-       y = "Predicted ÷ actual new records (log scale)",
-       title = "New pairs by how well their species were sampled")
+       y = "Predicted ÷ actual records (log scale)",
+       title = "Given both species were netted, by how well the species were sampled")
 ```
 
 ```{r holdout-repeat}
-ho_pairs |>
-  filter(model == "Abundance", n_detected > 0) |>
-  group_by(`Dates recorded before` = n_detected) |>
-  summarise(Pairs = n(), `Recorded on held-out date` = sum(y),
-            `Predicted` = sprintf("%.1f", sum(p_rec)), .groups = "drop")
+ho_rep <- ho_cond |>
+  filter(model == "3. Metaweb + abundance", n_detected > 0) |>
+  group_by(`Dates recorded before` = pmin(n_detected, 4)) |>
+  summarise(Pairs = n(), recorded = sum(y), predicted = sum(p_cond), .groups = "drop")
+ho_rep |> transmute(`Dates recorded before` = if_else(`Dates recorded before` == 4, "4 or more",
+                                                      as.character(`Dates recorded before`)),
+                    Pairs, `Recorded on held-out date` = recorded,
+                    `Predicted, model 3` = sprintf("%.1f", predicted))
+ho_rep1 <- with(ho_rep, predicted[`Dates recorded before` == 1] / recorded[`Dates recorded before` == 1])
+ho_rep2 <- with(subset(ho_rep, `Dates recorded before` >= 2), sum(predicted) / sum(recorded))
 ```
 
-### What this shows
-
-- **More than a third of the held-out records are out of reach of every model.**
-  `r ho_counts[3]` of the `r ho_counts[2]` pairs recorded on the held-out
-  dates involve a species not recorded on the other dates. The latent
-  networks are conditional on the species list, so none of the models can
-  predict them; species detection is as large a problem as link detection.
-- **The abundance-driven models know *which* unrecorded pairs will turn up.**
-  Among pairs not recorded before, their predictions rank the new records
-  well (AUC `r sprintf("%.2f", ho_sum$auc[ho_sum$model == "Abundance" & ho_sum$pair_class == "Not recorded before"])`
-  abundance, `r sprintf("%.2f", ho_sum$auc[ho_sum$model == "Metaweb" & ho_sum$pair_class == "Not recorded before"])`
-  metaweb, against `r sprintf("%.2f", ho_sum$auc[ho_sum$model == "Pooled Beta" & ho_sum$pair_class == "Not recorded before"])`
-  for the pooled Beta), and their log scores are far better than the
-  observed network's. The metaweb alone, without any abundance information,
-  gets about half-way (AUC `r sprintf("%.2f", ho_sum$auc[ho_sum$model == "Metaweb Beta" & ho_sum$pair_class == "Not recorded before"])`
-  for model 2): which pairs are recorded elsewhere is informative too. The inferred unrecorded links carry real information,
-  and most of it comes from activity.
-- **They predict about `r sprintf("%.1f", ho_sum$predicted[ho_sum$model == "Metaweb" & ho_sum$pair_class == "Not recorded before"] / ho_sum$recorded[ho_sum$model == "Metaweb" & ho_sum$pair_class == "Not recorded before"])`–`r sprintf("%.1f", ho_sum$predicted[ho_sum$model == "Pooled Beta" & ho_sum$pair_class == "Not recorded before"] / ho_sum$recorded[ho_sum$model == "Pooled Beta" & ho_sum$pair_class == "Not recorded before"])`× too many new records.**
-  All four models agree on the over-prediction, although their connectances
-  run from 49% to 90%, and it is largest for pairs involving species
-  collected once. The latent networks have too many links,
-  or links that are too strong.
-- **Detection is well calibrated for pairs seen repeatedly, not for pairs
-  seen once.** Pairs recorded on two or more of the other dates are
-  predicted almost exactly; pairs recorded once are over-predicted by about
-  30%. A pair seen once is typically a *weak* interaction, rarer than its
-  species' activities imply. The models give every link of a species pair
-  the same rate, with no room for preference.
-- **The detection level barely moves with effort.** Refitting without one
-  date raises *b*<sub>0</sub> by about 0.33, but most of that is
-  centring: *b*<sub>0</sub> is defined at the mean log activity of the
-  dyad-dates, which changes when dates are removed. At a fixed activity the
-  log detection rate rises by 0.14 in both models (about 15%).
-
-The missing piece is **heterogeneity in interaction rates between pairs**:
-log λ<sub>ijt</sub> = *b*<sub>0</sub> + *b*<sub>1</sub> *z*<sub>a</sub> +
-*b*<sub>2</sub> *z*<sub>b</sub> + ε<sub>ij</sub>, with ε<sub>ij</sub> a
-pair-level preference. With it, unrecorded latent links would be mostly weak
-links, and a binary "link or no link" becomes a less natural target than
-the interaction rate itself, a weighted latent network (rgraphtool's latent
-Poisson models are built for that). Model 5 (next section) adds it and is
-scored on the same held-out dates.
-
-## 10. Model 5: pair interaction strengths
-
-Section 9 suggested that pairs differ in how often they interact beyond
-what their activities imply. This model (`R/reconstruct_metaweb_pair.R`) is
-the metaweb model of section 7 with a pair-level strength in the detection
-rate:
-
-log λ<sub>kijt</sub> = *b*<sub>0</sub> + *b*<sub>1</sub> *z*<sub>a</sub> +
-*b*<sub>2</sub> *z*<sub>b</sub> + τ η<sub>ij</sub>,
-
-with η<sub>ij</sub> shared by a species pair across all site-years. Its prior
-is a discrete standard normal on 15 Gauss–Hermite nodes, so η can be summed
-out exactly when the metaweb is sampled, then drawn with the local links.
-τ ~ half-N(0, 2²). Four chains of 20,000 iterations (10,000 kept), about
-45 min each. The same model was refitted on the held-out data of section 9
-and scored the same way, averaging over stored posterior states because
-detection now depends on each pair's sampled strength.
-
-```{r pair-results}
-pr_dir <- "data/reconstruction_metaweb_pair"
-pr_par <- read.csv(file.path(pr_dir, "params.csv")) |> filter(kept) |>
-  mutate(chain = factor(chain))
-pr_pairs <- read.csv(file.path(pr_dir, "pairs.csv"))
-pr_networks <- read.csv(file.path(pr_dir, "networks.csv")) |>
-  mutate(status = factor(status, levels = names(pal_status)))
-pr_cp <- read.csv(file.path(pr_dir, "metaweb.csv")) |> filter(n_networks > 0)
-pr_med <- sapply(select(pr_par, b0, b1, b2, tau, r1, mu, sigma), median)
-ho5_models <- c(ho_models, "Metaweb + pair")
-ho5_pal <- pal_model[ho5_models]
-ho5_sum <- read.csv("data/holdout_check/summary.csv") |>
-  filter(model %in% ho5_models) |>
-  mutate(model = factor(model, levels = ho5_models))
-ho5_pairs <- read.csv("data/holdout_check/pairs.csv") |>
-  filter(model %in% ho5_models) |>
-  mutate(model = factor(model, levels = ho5_models))
-```
-
-### Parameters
-
-```{r pair-trace, fig.height = 7}
-pr_par |>
-  filter(iter %% 20 == 0) |>
-  select(iter, chain, `b0 (intercept)` = b0, `b1 (bee activity)` = b1,
-         `b2 (plant visitation)` = b2, `tau (pair strength SD)` = tau,
-         `r1 (co-occurrence)` = r1, `mu (mean density, logit)` = mu,
-         `sigma (density SD)` = sigma,
-         `Metaweb links, co-occurring pairs` = metaweb_links_cooccurring,
-         `Local links, all networks` = local_links) |>
-  pivot_longer(-c(iter, chain)) |>
-  ggplot(aes(iter, value, colour = chain)) +
-  geom_line(linewidth = 0.3, alpha = 0.8) +
-  facet_wrap(~name, scales = "free_y", ncol = 2) +
-  scale_colour_manual(values = c("#257de0", "#f47230", "#00b894", "#f2a600"),
-                      labels = paste("chain", 1:4)) +
-  labs(x = "Iteration (kept part)", y = NULL,
-       title = "Posterior of the pair-strength model",
-       subtitle = "Four chains, every 20th kept iteration")
-```
-
-```{r pair-table}
-pr_par |>
-  summarise(across(c(b0, b1, b2, tau, r1, mu, sigma, metaweb_links_cooccurring, local_links),
-                   list(med = median, lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975),
-                        rhat = ~ ab_rhat(.x, chain)))) |>
-  pivot_longer(everything(), names_to = c("Parameter", ".value"),
-               names_pattern = "(.*)_(med|lo|hi|rhat)") |>
-  transmute(Parameter = recode(Parameter, b0 = "b0 (intercept)", b1 = "b1 (bee activity)",
-                               b2 = "b2 (plant visitation)", tau = "tau (SD of pair strength, log scale)",
-                               r1 = "r1 (co-occurrence)", mu = "mu (mean local density, logit)",
-                               sigma = "sigma (SD of local density)",
-                               metaweb_links_cooccurring = "Metaweb links among co-occurring pairs",
-                               local_links = "Local links, all networks"),
-            Median = signif(med, 3), `95% interval` = sprintf("%.3g – %.3g", lo, hi),
-            `R-hat` = sprintf("%.3f", rhat))
-```
-
-### Held-out dates
-
-```{r pair-holdout-table}
-ho5_sum |>
+```{r holdout-unconditional}
+ho_unc |>
   filter(pair_class != "All pairs") |>
-  mutate(pair_class = factor(pair_class, levels = c("Recorded before", "Not recorded before"))) |>
-  arrange(pair_class, model) |>
-  transmute(Pairs = pair_class, Model = model, `Recorded on held-out date` = recorded,
-            Predicted = sprintf("%.1f", predicted),
-            `Log score (per pair)` = sprintf("%.4f", log_score), AUC = sprintf("%.3f", auc))
-```
-
-```{r pair-holdout-repeat}
-ho5_pairs |>
-  filter(model %in% c("Metaweb", "Metaweb + pair"), n_detected > 0) |>
-  group_by(model, n_detected) |>
-  summarise(recorded = sum(y), predicted = sum(p_rec), .groups = "drop") |>
-  pivot_wider(names_from = model, values_from = predicted) |>
-  transmute(`Dates recorded before` = n_detected, `Recorded on held-out date` = recorded,
-            `Metaweb` = sprintf("%.1f", Metaweb), `Metaweb + pair` = sprintf("%.1f", `Metaweb + pair`))
-```
-
-```{r pair-holdout-calibration, fig.height = 4}
-ho5_pairs |>
-  filter(pair_class == "Not recorded before", model %in% c("Abundance", "Metaweb", "Metaweb + pair")) |>
-  group_by(model) |>
-  mutate(bin = ntile(p_rec, 8)) |>
-  group_by(model, bin) |>
-  summarise(predicted = mean(p_rec), observed = mean(y), .groups = "drop") |>
-  ggplot(aes(predicted, observed, colour = model)) +
-  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
-  scale_colour_manual(values = ho5_pal) +
-  labs(x = "Predicted P(recorded on held-out date), octile mean", y = "Share recorded",
-       title = "New pairs: calibration with pair strengths",
-       subtitle = "Pairs not recorded on the other dates; octiles of each model's prediction")
-```
-
-### Inferred networks
-
-```{r pair-links-table}
-bind_rows(
-  mw_networks |> group_by(Status = status) |>
-    summarise(Model = "4. Metaweb + abundance", Recorded = sum(links_observed), Expected = sum(links_expected),
-              Pairs = sum(n_pairs)),
-  pr_networks |> group_by(Status = status) |>
-    summarise(Model = "5. Metaweb + pair", Recorded = sum(links_observed), Expected = sum(links_expected),
-              Pairs = sum(n_pairs))
-) |>
-  mutate(`Expected ÷ recorded` = sprintf("%.2f", Expected / Recorded),
-         Connectance = sprintf("%.0f%%", 100 * Expected / Pairs),
-         Expected = round(Expected)) |>
-  select(-Pairs) |>
-  arrange(Status, Model)
-```
-
-```{r pair-strength, fig.height = 3.8}
-pr_eff <- pr_pairs |>
-  left_join(bee_n, by = c("site_year", "pollinator")) |>
-  left_join(plant_n, by = c("site_year", "plant")) |>
-  mutate(effort = cut(pmin(bee_n, plant_n), c(0, 1, 2, 4, 8, 16, Inf), labels = eff_lab)) |>
-  group_by(effort) |>
-  summarise(model = "Metaweb + pair", ratio = sum(prob) / sum(n_detected > 0), .groups = "drop")
-bind_rows(filter(effort, model == "Metaweb") |> mutate(model = as.character(model)), pr_eff) |>
-  ggplot(aes(effort, ratio, colour = model, group = model)) +
-  geom_hline(yintercept = 1, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
-  scale_colour_manual(values = ho5_pal) +
-  labs(x = "Specimens collected of the pair's rarer species in the site-year",
-       y = "Expected ÷ recorded links", title = "Gap by effort, with and without pair strengths")
-```
-
-```{r pairstrength-convergence}
-tibble(`Local pairs differing by > 0.2 between chains` =
-         sprintf("%.1f%%", 100 * mean(pr_pairs$prob_chain_range > 0.2)),
-       `Metaweb pairs differing by > 0.2 between chains` =
-         sprintf("%.1f%%", 100 * mean(pr_cp$prob_chain_range > 0.2)),
-       `Chain SD of network totals (median)` =
-         sprintf("%.2f links", median(pr_networks$links_expected_chain_sd)))
+  select(model, pair_class, recorded, predicted, log_score, auc) |>
+  pivot_wider(names_from = pair_class, values_from = c(recorded, predicted, log_score, auc)) |>
+  left_join(ho_where, by = "model") |>
+  transmute(Model = model,
+            `New records: actual` = `recorded_Not recorded before`,
+            `predicted` = sprintf("%.0f", `predicted_Not recorded before`),
+            `Repeats: actual` = `recorded_Recorded before`,
+            `predicted ` = sprintf("%.0f", `predicted_Recorded before`),
+            `Share of predictions on pairs with both species netted` =
+              if_else(is.na(total), "", sprintf("%.0f%%", 100 * both / total)))
 ```
 
 ### What this shows
 
-- **Pair strengths vary, but moderately.** τ ≈ `r sprintf("%.2f", pr_med["tau"])`:
-  one standard deviation multiplies a pair's interaction rate by about
-  `r sprintf("%.1f", exp(pr_med["tau"]))`.
-- **They hardly change the held-out predictions.**
-  - New records: `r sprintf("%.0f", ho5_sum$predicted[ho5_sum$model == "Metaweb + pair" & ho5_sum$pair_class == "Not recorded before"])`
-    predicted against 78 actual, down from 172 without pair strengths. The
-    log score is the best of all models, but only slightly; the ranking
-    (AUC) is unchanged.
-  - Repeat records are predicted slightly worse, and pairs recorded once
-    are still over-predicted by about 45%. Pair heterogeneity is not what
-    makes the models over-predict.
-- **The networks get denser, not sparser:**
-  `r format(round(sum(pr_networks$links_expected)), big.mark = ",")` local
-  links (`r sprintf("%.1f", sum(pr_networks$links_expected) / sum(pr_networks$links_observed))`×
-  recorded, connectance `r sprintf("%.0f%%", 100 * sum(pr_networks$links_expected) / sum(pr_networks$n_pairs))`).
-  If some pairs interact weakly, more real links can go unrecorded, so
-  heterogeneity loosens the density constraint rather than tightening it.
-- **The over-prediction is in detection on the held-out date itself.** Even
-  the observed network (recorded pairs as certain links) predicts 19% more
-  repeat records than occur, and the excess sits in pairs seen once. One
-  candidate cause is date-to-date variation in catches that the seasonal
-  activity curves miss: weather, flowering on the day, netting conditions.
-  Model 6 (next section) adds an effect per site × date to test this.
-- **Mixing is slower than in section 7.** Parameters have R-hat ≤ 1.07,
-  but `r sprintf("%.0f%%", 100 * mean(pr_pairs$prob_chain_range > 0.2))` of
-  local pairs differ by more than 0.2 between chains.
+- **Most misses on a held-out date are about species, not links.**
+  `r ho_counts[["new_species"]]` of the `r ho_counts[["records"]]` pairs recorded on the
+  held-out dates involve a species not recorded on the other dates; no model
+  of links among known species can predict them. The other
+  `r ho_counts[["records_both"]]` all fall among the `r ho_counts[["pairs_both"]]` pairs
+  (of `r ho_counts[["pairs"]]`) whose two species were netted that day.
+  Scored unconditionally (last table), every model seemed to predict too
+  many new records. But model 3 puts only
+  `r sprintf("%.0f%%", 100 * ho_where_get("3. Metaweb + abundance", "both") / ho_where_get("3. Metaweb + abundance", "total"))`
+  of its predicted records on pairs whose species both turned up. The rest
+  fall on pairs with a species that was not netted that day, and that is
+  where the excess was.
+- **Given the species, model 3 gets the number of new records right.** It
+  predicts `r sprintf("%.0f", ho_get("3. Metaweb + abundance", "Not recorded before"))`
+  new records against `r ho_get("3. Metaweb + abundance", "Not recorded before", "recorded")`
+  actual, and `r sprintf("%.0f", ho_get("3. Metaweb + abundance", "Recorded before"))`
+  repeats against `r ho_get("3. Metaweb + abundance", "Recorded before", "recorded")`. So the
+  unrecorded links it infers are about as many as the data support.
+- **Models 1 and 2 predict too few** (`r sprintf("%.0f", ho_get("1. Pooled Beta", "Not recorded before"))`
+  and `r sprintf("%.0f", ho_get("2. Metaweb", "Not recorded before"))` new records,
+  `r sprintf("%.0f", ho_get("1. Pooled Beta", "Recorded before"))` and
+  `r sprintf("%.0f", ho_get("2. Metaweb", "Recorded before"))` repeats). Their detection is
+  the same on every date, so they cannot use the fact that a date on which
+  both species are netted is a good date for the pair. Model 3's activities
+  can.
+- **Each step improves the predictions.** The log score per pair goes from
+  `r sprintf("%.3f", ho_get("1. Pooled Beta", "All pairs", "log_score"))` (model 1) to
+  `r sprintf("%.3f", ho_get("2. Metaweb", "All pairs", "log_score"))` (model 2) and
+  `r sprintf("%.3f", ho_get("3. Metaweb + abundance", "All pairs", "log_score"))` (model 3),
+  against `r sprintf("%.3f", ho_get("Observed network", "All pairs", "log_score"))` for the
+  observed network, and the AUC from
+  `r sprintf("%.2f", ho_get("1. Pooled Beta", "All pairs", "auc"))` to
+  `r sprintf("%.2f", ho_get("2. Metaweb", "All pairs", "auc"))` and
+  `r sprintf("%.2f", ho_get("3. Metaweb + abundance", "All pairs", "auc"))`. The observed
+  network fails on new pairs by construction: it gives them a chance of
+  about *q* = 10<sup>−4</sup>, and `r ho_get("Observed network", "Not recorded before", "recorded")`
+  of them were recorded.
+- **Repeat records are under-predicted.** Pairs recorded on two or more of
+  the other dates are predicted at `r sprintf("%.2f", ho_rep2)`× the actual
+  number, and pairs recorded once at `r sprintf("%.2f", ho_rep1)`×. Every model
+  with activity-driven detection predicts about the same number of repeats,
+  including those with pair strengths (model 4:
+  `r sprintf("%.0f", ho_get("4. Interaction rates", "Recorded before"))`). The
+  shortfall may come from the conditioning itself, which treats pairs as
+  independent: on a date good enough to net both species, all of their
+  pairs are more likely to be recorded together.
 
-## 11. Model 6: a site × date effect on detection
+## 9. Model 4: a weighted latent network
 
-Section 10 traced the remaining over-prediction to detection on the held-out
-date itself. Catches vary from one date to the next for reasons the
-seasonal activity curves cannot see: weather, what was flowering on the day,
-netting conditions. This model (`R/reconstruct_metaweb_date.R`) is the
-metaweb model of section 7 with an effect shared by every pair sampled on
-the same site and date:
+Given the species, the best held-out predictions come from letting pairs
+differ in how often they interact (variant 3c, section 10). A binary latent
+network cannot express that, but a weighted one can. Model 4 is model 3
+with a strength for each species pair, fitted to the **number of specimens**
+of the pair netted on each date rather than to recorded / not recorded:
 
-log λ<sub>kijt</sub> = *b*<sub>0</sub> + *b*<sub>1</sub> *z*<sub>a</sub> +
-*b*<sub>2</sub> *z*<sub>b</sub> + δ<sub>kt</sub>,  δ<sub>kt</sub> ~ N(0, ω²),
- ω ~ half-N(0, 1).
+- given a local link, the specimens of plant *i* and bee *j* netted on
+  date *t* of site-year *k* are
+  *n*<sub>kijt</sub> ~ NegBin(mean λ<sub>kijt</sub>, shape φ), with
+  log λ<sub>kijt</sub> = *b*<sub>0</sub> + *b*<sub>1</sub> z(log bee activity) +
+  *b*<sub>2</sub> z(log plant activity) + τ η<sub>ij</sub>, so a date without a
+  record has probability (φ / (φ + λ))<sup>φ</sup>;
+- η<sub>ij</sub> ~ N(0, 1) is the pair's strength, shared by every site-year
+  where both species occur and summed out on 15 Gauss–Hermite nodes;
+- without a link, *n* ~ Poisson(*q*): one specimen costs what a record costs
+  in model 3, each further one another factor of about *q*;
+- metaweb, co-occurrence and density as in model 3.
 
-It builds on model 4, not model 5, so that the effect of the date term is
-seen on its own. Each δ<sub>kt</sub> is updated by Metropolis given the
-local links, with an extra move that shifts *b*<sub>0</sub> and all δ in
-opposite directions (the likelihood is unchanged, so it only crosses the
-ridge between the two). Four chains of 20,000 iterations (10,000 kept),
-about 36 min each.
+Two weighted networks come out of it, both averaged over the posterior:
+the **local rate** of a pair in a site-year, *E*[*A* λ̄], the expected
+specimens per sampling date (zero without a link), and the **metaweb
+strength** of a species pair, *E*[exp(τ η) | *M* = 1], its rate relative to
+what the two species' activities imply. Script:
+`R/reconstruct_metaweb_pair.R` with `ECO_COUNTS=1 ECO_FLORAL=1`. Variant
+3e is the same model fitted to presence only.
 
-On a date the model has not seen, δ is unknown, so the chance of a record
-is averaged over N(0, ω²).
+```{r m4-data}
+m4_dir <- "data/reconstruction_metaweb_count_floral"
+m4_par <- read.csv(file.path(m4_dir, "params.csv")) |> filter(kept)
+m4_networks <- read.csv(file.path(m4_dir, "networks.csv"))
+m4_meta <- read.csv(file.path(m4_dir, "metaweb.csv"))
+m4_pairs <- read.csv(file.path(m4_dir, "pairs.csv")) |>
+  left_join(count(spec, site_year = SiteYear, plant = PlantGenusSpecies, pollinator = GenusSpecies,
+                  name = "specimens"), by = c("site_year", "plant", "pollinator")) |>
+  mutate(specimens = coalesce(specimens, 0L), obs_rate = specimens / n_dates,
+         recorded = if_else(n_detected > 0, "Recorded", "Not recorded"))
+m4_share <- m4_pairs |>
+  group_by(recorded) |>
+  summarise(links = sum(prob), rate = sum(rate), .groups = "drop") |>
+  mutate(links_share = links / sum(links), rate_share = rate / sum(rate))
+m4_sh <- function(cls, what) m4_share[[what]][m4_share$recorded == cls]
+m4_med <- m4_pairs |> filter(prob > 0.5) |> group_by(recorded) |>
+  summarise(r = median(rate / prob), .groups = "drop")
+m4_rec <- filter(m4_pairs, n_detected > 0)
+m4_cor <- cor(log(m4_rec$rate), log(m4_rec$obs_rate))
+pf_par <- read.csv("data/reconstruction_metaweb_pair_floral/params.csv") |> filter(kept)
+```
 
-```{r date-results}
-ho_get6 <- function(m, cls) {
-  x <- read.csv("data/holdout_check/summary.csv")
-  x$predicted[x$model == m & x$pair_class == cls]
+```{r m4-params}
+par_row <- function(p, nw, lab) tibble(
+  Model = lab, b0 = median(p$b0), b1 = median(p$b1), b2 = median(p$b2),
+  tau = if ("tau" %in% names(p)) median(p$tau) else NA, phi = if ("phi" %in% names(p)) median(p$phi) else NA,
+  ratio = sum(nw$links_expected) / sum(nw$links_observed),
+  conn = sum(nw$links_expected) / sum(nw$n_pairs))
+bind_rows(par_row(m3_par, m3_networks, "3. Metaweb + abundance"),
+          par_row(pf_par, read.csv("data/reconstruction_metaweb_pair_floral/networks.csv"),
+                  "3e. 3 + pair strengths (presence)"),
+          par_row(m4_par, m4_networks, "4. Interaction rates (counts)")) |>
+  transmute(Model, `b0` = sprintf("%.2f", b0), `b1 (bee)` = sprintf("%.2f", b1),
+            `b2 (plant)` = sprintf("%.2f", b2),
+            `τ (pair sd)` = if_else(is.na(tau), "", sprintf("%.2f", tau)),
+            `φ (NB shape)` = if_else(is.na(phi), "", sprintf("%.2f", phi)),
+            `Inferred ÷ recorded links` = sprintf("%.2f", ratio),
+            Connectance = sprintf("%.0f%%", 100 * conn))
+```
+
+```{r m4-rates, fig.height = 4.2}
+p_a <- m4_pairs |>
+  filter(prob > 0.01) |>
+  ggplot(aes(rate / prob, weight = prob, fill = recorded)) +
+  geom_histogram(bins = 40, position = "identity", alpha = 0.75, colour = "white", linewidth = 0.2) +
+  scale_x_log10(labels = scales::label_number(drop0trailing = TRUE)) +
+  scale_fill_manual(values = c(Recorded = pal_link[["observed"]], `Not recorded` = pal_link[["inferred"]])) +
+  labs(x = "Expected specimens per sampling date, given a link (log scale)",
+       y = "Expected links", title = "Interaction rate of the inferred links",
+       subtitle = "Each local pair weighted by its link probability")
+p_b <- m4_rec |>
+  ggplot(aes(obs_rate, rate)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_point(size = 1.2, alpha = 0.35, stroke = 0, colour = pal_link[["observed"]]) +
+  scale_x_log10() + scale_y_log10() +
+  labs(x = "Recorded specimens per sampling date", y = "Model 4 rate",
+       title = "Recorded pairs", subtitle = "Shrunk towards the activities")
+p_a + p_b + plot_layout(widths = c(1.5, 1))
+```
+
+```{r m4-share}
+m4_share |>
+  transmute(Pairs = recorded, `Expected links` = sprintf("%.0f", links),
+            `Share of links` = sprintf("%.0f%%", 100 * links_share),
+            `Expected specimens per date` = sprintf("%.0f", rate),
+            `Share of interaction rate` = sprintf("%.0f%%", 100 * rate_share))
+```
+
+```{r m4-strength, fig.height = 3.8}
+m4_meta |>
+  filter(n_networks > 0, !is.na(strength)) |>
+  mutate(rec = cut(n_recorded, c(-Inf, 0, 1, 3, Inf),
+                   labels = c("never", "1 site-year", "2–3", "4 or more"))) |>
+  ggplot(aes(rec, strength)) +
+  geom_hline(yintercept = exp(median(m4_par$tau)^2 / 2), colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_boxplot(outlier.size = 0.6, outlier.alpha = 0.4, width = 0.6, fill = ramp_blue[2], colour = ink_2) +
+  scale_y_log10() +
+  labs(x = "Site-years in which the pair was recorded", y = "Metaweb strength exp(τη), given M = 1",
+       title = "Pair strengths in the metaweb",
+       subtitle = "Pairs that co-occur in at least one site-year; dashed: prior mean")
+```
+
+```{r m4-matrices, fig.width = 10, fig.height = 6.5}
+rate_smax <- max(m4_pairs$specimens[m4_pairs$site_year %in% examples[c(1, 3)]])
+plot_rate <- function(sy) {
+  d <- m4_pairs |> filter(site_year == sy)
+  plant_ord <- d |> group_by(plant) |> summarise(k = sum(rate)) |> arrange(k) |> pull(plant)
+  pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(rate)) |> arrange(-k) |> pull(pollinator)
+  d |>
+    mutate(plant = factor(plant, levels = plant_ord), pollinator = factor(pollinator, levels = pol_ord)) |>
+    ggplot(aes(pollinator, plant)) +
+    geom_tile(aes(fill = pmax(rate, 1e-3)), colour = "white", linewidth = 0.4) +
+    geom_point(data = ~ filter(.x, n_detected > 0), aes(size = specimens), colour = ink, stroke = 0) +
+    scale_fill_gradientn(colours = ramp_blue, trans = "log10", limits = c(1e-3, 10), oob = scales::squish,
+                         labels = scales::label_number(drop0trailing = TRUE),
+                         name = "Expected specimens\nper date") +
+    scale_size_area(max_size = 2.6, limits = c(0, rate_smax), name = "Specimens recorded") +
+    labs(x = NULL, y = NULL, title = sy,
+         subtitle = sprintf("%.1f expected specimens per date, %.1f recorded",
+                            sum(d$rate), sum(d$obs_rate))) +
+    theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 6.5),
+          axis.text.y = element_text(size = 7), panel.grid = element_blank(),
+          legend.position = "right", legend.title = element_text(size = 9))
 }
-dt_dir <- "data/reconstruction_metaweb_date"
-dt_par <- read.csv(file.path(dt_dir, "params.csv")) |> filter(kept) |>
-  mutate(chain = factor(chain))
-dt_pairs <- read.csv(file.path(dt_dir, "pairs.csv"))
-dt_networks <- read.csv(file.path(dt_dir, "networks.csv")) |>
-  mutate(status = factor(status, levels = names(pal_status)))
-dt_cp <- read.csv(file.path(dt_dir, "metaweb.csv")) |> filter(n_networks > 0)
-dt_de <- read.csv(file.path(dt_dir, "date_effects.csv")) |>
-  left_join(select(dt_networks, site_year, status), by = "site_year") |>
-  mutate(doy = as.integer(format(as.Date(Date), "%j")))
-dt_med <- sapply(select(dt_par, b0, b1, b2, omega, r1, mu, sigma), median)
-ho6_models <- c("Recorded only", "Recorded only + date", "Pooled Beta", "Metaweb Beta", "Abundance",
-                "Metaweb", "Metaweb + pair", "Metaweb + date")
-ho6_pal <- pal_model
-ho6_sum <- read.csv("data/holdout_check/summary.csv") |>
-  filter(model %in% ho6_models) |> mutate(model = factor(model, levels = ho6_models))
-ho6_pairs <- read.csv("data/holdout_check/pairs.csv") |>
-  filter(model %in% ho6_models) |> mutate(model = factor(model, levels = ho6_models))
-```
-
-### Parameters
-
-```{r date-trace, fig.height = 7}
-dt_par |>
-  filter(iter %% 20 == 0) |>
-  select(iter, chain, `b0 (intercept)` = b0, `b1 (bee activity)` = b1,
-         `b2 (plant visitation)` = b2, `omega (date effect SD)` = omega,
-         `r1 (co-occurrence)` = r1, `mu (mean density, logit)` = mu,
-         `sigma (density SD)` = sigma,
-         `Metaweb links, co-occurring pairs` = metaweb_links_cooccurring,
-         `Local links, all networks` = local_links) |>
-  pivot_longer(-c(iter, chain)) |>
-  ggplot(aes(iter, value, colour = chain)) +
-  geom_line(linewidth = 0.3, alpha = 0.8) +
-  facet_wrap(~name, scales = "free_y", ncol = 2) +
-  scale_colour_manual(values = c("#257de0", "#f47230", "#00b894", "#f2a600"),
-                      labels = paste("chain", 1:4)) +
-  labs(x = "Iteration (kept part)", y = NULL,
-       title = "Posterior of the date-effect model",
-       subtitle = "Four chains, every 20th kept iteration")
-```
-
-```{r date-table}
-dt_par |>
-  summarise(across(c(b0, b1, b2, omega, r1, mu, sigma, metaweb_links_cooccurring, local_links),
-                   list(med = median, lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975),
-                        rhat = ~ ab_rhat(.x, chain)))) |>
-  pivot_longer(everything(), names_to = c("Parameter", ".value"),
-               names_pattern = "(.*)_(med|lo|hi|rhat)") |>
-  transmute(Parameter = recode(Parameter, b0 = "b0 (intercept)", b1 = "b1 (bee activity)",
-                               b2 = "b2 (plant visitation)", omega = "omega (SD of date effect, log scale)",
-                               r1 = "r1 (co-occurrence)", mu = "mu (mean local density, logit)",
-                               sigma = "sigma (SD of local density)",
-                               metaweb_links_cooccurring = "Metaweb links among co-occurring pairs",
-                               local_links = "Local links, all networks"),
-            Median = signif(med, 3), `95% interval` = sprintf("%.3g – %.3g", lo, hi),
-            `R-hat` = sprintf("%.3f", rhat))
-```
-
-### The date effects
-
-```{r date-effects, fig.height = 3.8}
-om <- dt_med["omega"]
-p_hist <- ggplot(dt_de, aes(delta)) +
-  geom_histogram(aes(y = after_stat(density)), binwidth = 0.1, fill = "#338ced",
-                 colour = "white", linewidth = 0.3) +
-  stat_function(fun = dnorm, args = list(mean = 0, sd = om), colour = ink_2,
-                linetype = 2, linewidth = 0.5) +
-  labs(x = "Posterior mean of δ for a site × date", y = "Density",
-       title = "Date effects",
-       subtitle = sprintf("%d site × dates; dashed: N(0, ω²) at ω = %.2f", nrow(dt_de), om))
-p_doy <- ggplot(dt_de, aes(doy, delta, colour = status)) +
-  geom_hline(yintercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_point(size = 1.6, alpha = 0.7, stroke = 0) +
-  geom_smooth(aes(group = 1), method = "loess", se = FALSE, colour = ink, linewidth = 0.7) +
-  scale_colour_manual(values = pal_status) +
-  labs(x = "Day of year", y = "δ (posterior mean)",
-       title = "No seasonal trend left?")
-p_hist + p_doy
-```
-
-### Held-out dates
-
-The same check as section 9, with one more baseline: "Recorded only +
-date" is the observed network (recorded pairs as certain links, nothing
-else) with this model's detection averaged over the unknown date effect.
-It shows what the date effect does to detection alone, with the network
-held fixed.
-
-```{r date-holdout-table}
-ho6_sum |>
-  filter(pair_class != "All pairs",
-         model %in% c("Recorded only", "Recorded only + date", "Metaweb", "Metaweb + pair", "Metaweb + date")) |>
-  mutate(pair_class = factor(pair_class, levels = c("Recorded before", "Not recorded before"))) |>
-  arrange(pair_class, model) |>
-  transmute(Pairs = pair_class, Model = model, `Recorded on held-out date` = recorded,
-            Predicted = sprintf("%.1f", predicted),
-            `Log score (per pair)` = sprintf("%.4f", log_score), AUC = sprintf("%.3f", auc))
-```
-
-```{r date-holdout-repeat}
-ho6_pairs |>
-  filter(model %in% c("Recorded only", "Recorded only + date", "Metaweb", "Metaweb + date"),
-         n_detected > 0) |>
-  group_by(model, n_detected) |>
-  summarise(recorded = sum(y), predicted = sum(p_rec), .groups = "drop") |>
-  pivot_wider(names_from = model, values_from = predicted) |>
-  transmute(`Dates recorded before` = n_detected, `Recorded on held-out date` = recorded,
-            across(c(`Recorded only`, `Recorded only + date`, Metaweb, `Metaweb + date`),
-                   ~ sprintf("%.1f", .x)))
-```
-
-```{r date-holdout-counts, fig.height = 3.8}
-ho6_sum |>
-  filter(pair_class != "All pairs") |>
-  ggplot(aes(model, predicted, fill = model)) +
-  geom_col(width = 0.7) +
-  geom_hline(aes(yintercept = recorded), colour = ink, linetype = 2, linewidth = 0.5) +
-  facet_wrap(~pair_class, scales = "free_y") +
-  scale_fill_manual(values = ho6_pal, guide = "none") +
-  labs(x = NULL, y = "Pairs recorded on the held-out date",
-       title = "Predicted (bars) and actual (dashed) records on the held-out dates") +
-  theme(axis.text.x = element_text(angle = 30, hjust = 1))
-```
-
-```{r date-holdout-calibration, fig.height = 4}
-ho6_pairs |>
-  filter(pair_class == "Not recorded before", model %in% c("Metaweb", "Metaweb + pair", "Metaweb + date")) |>
-  group_by(model) |>
-  mutate(bin = ntile(p_rec, 8)) |>
-  group_by(model, bin) |>
-  summarise(predicted = mean(p_rec), observed = mean(y), .groups = "drop") |>
-  ggplot(aes(predicted, observed, colour = model)) +
-  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_line(linewidth = 0.8) + geom_point(size = 2.2) +
-  scale_colour_manual(values = ho6_pal) +
-  labs(x = "Predicted P(recorded on held-out date), octile mean", y = "Share recorded",
-       title = "New pairs: calibration with date effects",
-       subtitle = "Pairs not recorded on the other dates; octiles of each model's prediction")
-```
-
-### Inferred networks
-
-```{r date-links-table}
-bind_rows(
-  mw_networks |> mutate(Model = "4. Metaweb + abundance"),
-  dt_networks |> mutate(Model = "6. Metaweb + date")
-) |>
-  group_by(Status = status, Model) |>
-  summarise(Recorded = sum(links_observed), Expected = sum(links_expected),
-            Pairs = sum(n_pairs), .groups = "drop") |>
-  mutate(`Expected ÷ recorded` = sprintf("%.2f", Expected / Recorded),
-         Connectance = sprintf("%.0f%%", 100 * Expected / Pairs),
-         Expected = round(Expected)) |>
-  select(-Pairs) |>
-  arrange(Status, Model)
-```
-
-```{r date-convergence}
-tibble(`Local pairs differing by > 0.2 between chains` =
-         sprintf("%.1f%%", 100 * mean(dt_pairs$prob_chain_range > 0.2)),
-       `Metaweb pairs differing by > 0.2 between chains` =
-         sprintf("%.1f%%", 100 * mean(dt_cp$prob_chain_range > 0.2)),
-       `Chain SD of network totals (median)` =
-         sprintf("%.2f links", median(dt_networks$links_expected_chain_sd)),
-       `Date effects: max chain range` = sprintf("%.2f", max(dt_de$delta_chain_range)))
-```
-
-Date effects are not independent of the site-year: their mean per site-year
-falls with the size of the network.
-
-```{r date-size, fig.height = 3.8}
-dt_sy <- dt_de |> group_by(site_year) |> summarise(delta = mean(delta), .groups = "drop") |>
-  left_join(dt_networks, by = "site_year")
-ggplot(dt_sy, aes(n_specimens, delta, colour = status)) +
-  geom_hline(yintercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_point(size = 2, alpha = 0.8, stroke = 0) +
-  scale_x_log10() +
-  scale_colour_manual(values = pal_status) +
-  labs(x = "Specimens collected in the site-year (log scale)", y = "Mean δ of the site-year's dates",
-       title = "Date effects by size of the site-year",
-       subtitle = sprintf("Correlation with log specimens: %.2f", cor(dt_sy$delta, log(dt_sy$n_specimens))))
+plot_rate(examples[1]) + plot_rate(examples[3]) + plot_layout(guides = "collect")
 ```
 
 ### What this shows
 
-- **Catches do vary between dates.** ω ≈ `r sprintf("%.2f", dt_med["omega"])`:
-  one standard deviation multiplies the recording rate of every pair on a
-  date by about `r sprintf("%.1f", exp(dt_med["omega"]))`. The detection
-  parameters and the date effects agree between chains.
-- **The held-out predictions get worse, not better.** New records:
-  `r sprintf("%.0f", ho_get6("Metaweb + date", "Not recorded before"))` predicted
-  against 78 actual (model 4: `r sprintf("%.0f", ho_get6("Metaweb", "Not recorded before"))`).
-  Repeat records: `r sprintf("%.0f", ho_get6("Metaweb + date", "Recorded before"))`
-  against 214 (model 4: `r sprintf("%.0f", ho_get6("Metaweb", "Recorded before"))`).
-  With the network held fixed at the recorded links, the date effect raises
-  the predicted repeats from `r sprintf("%.0f", ho_get6("Recorded only", "Recorded before"))`
-  to `r sprintf("%.0f", ho_get6("Recorded only + date", "Recorded before"))`.
-- **The explanation proposed in section 10 was wrong.** Detection is low
-  here, and below a rate of 1 per date the chance of a record rises faster
-  than proportionally with the date effect. Averaging over an unknown date
-  effect therefore *raises* the predicted detection on a new date (by about
-  `r sprintf("%.0f%%", 100 * (exp(dt_med["omega"]^2 / 2) - 1))` at this ω). Variation
-  between dates cannot be what makes the models over-predict.
-- **The date effect is partly a site-year effect.** A site-year's mean δ
-  falls with the number of specimens collected in it (plot above): in large,
-  species-rich site-years each pair is recorded less often than the
-  activities of its two species imply. Netting time is fixed (1 h per
-  transect), so it is spread over more species and plants, and no model here
-  accounts for that. Large site-years hold most of the pairs in the held-out
-  check.
-- **The networks are no sparser** (`r sprintf("%.1f", sum(dt_networks$links_expected) / sum(dt_networks$links_observed))`×
-  recorded, connectance `r sprintf("%.0f%%", 100 * sum(dt_networks$links_expected) / sum(dt_networks$n_pairs))`),
-  and the co-occurrence slope *r*<sub>1</sub> and the density parameters mix
-  poorly (R-hat up to 1.2).
+- **Counts are strongly overdispersed.** φ ≈ `r sprintf("%.2f", median(m4_par$phi))`:
+  on the dates a link is active, the number of specimens varies far more
+  than a Poisson count would. A pair that is netted many times on one date
+  is often not netted at all on the next. Pair strengths are larger than in
+  the presence model (τ ≈ `r sprintf("%.2f", median(m4_par$tau))` against
+  `r sprintf("%.2f", median(pf_par$tau))`), so one standard deviation
+  multiplies a pair's rate by about `r sprintf("%.1f", exp(median(m4_par$tau)))`.
+- **The unrecorded links are weak.** They are
+  `r sprintf("%.0f%%", 100 * m4_sh("Not recorded", "links_share"))` of the
+  inferred links but carry only
+  `r sprintf("%.0f%%", 100 * m4_sh("Not recorded", "rate_share"))` of the expected
+  interaction rate. A likely but unrecorded link has a median rate of
+  `r sprintf("%.3f", m4_med$r[m4_med$recorded == "Not recorded"])` specimens per date,
+  against `r sprintf("%.2f", m4_med$r[m4_med$recorded == "Recorded"])` for recorded
+  links. The binary networks are dense because many weak links are hard to
+  rule out. The weighted network puts most of its weight on the recorded
+  links. Pairs never recorded keep about the prior strength, while recorded
+  pairs spread both ways (figure above).
+- **The weights are well determined where the binary links are not.** The
+  number of links per network still depends on the poorly mixing density
+  parameters, but the rates agree between chains (median chain range
+  `r sprintf("%.4f", median(m4_pairs$rate_chain_range))` specimens per date), and for
+  recorded pairs they track the recorded counts (correlation
+  `r sprintf("%.2f", m4_cor)` on log scales), shrunk towards what the two species'
+  activities imply.
+- **Held-out dates.** Given both species,
+  model 4 scores `r sprintf("%.3f", ho_get("4. Interaction rates", "All pairs", "log_score"))`
+  (AUC `r sprintf("%.2f", ho_get("4. Interaction rates", "All pairs", "auc"))`),
+  against `r sprintf("%.3f", ho_get("3. Metaweb + abundance", "All pairs", "log_score"))`
+  (`r sprintf("%.2f", ho_get("3. Metaweb + abundance", "All pairs", "auc"))`) for model 3,
+  and predicts `r sprintf("%.0f", ho_get("4. Interaction rates", "Not recorded before"))` new
+  records and `r sprintf("%.0f", ho_get("4. Interaction rates", "Recorded before"))` repeats
+  (actual `r ho_get("4. Interaction rates", "Not recorded before", "recorded")` and
+  `r ho_get("4. Interaction rates", "Recorded before", "recorded")`). Most of the gain comes from
+  the pair strengths: fitted to presence only (3e), they score
+  `r sprintf("%.3f", sc_get("Metaweb + floral + pair", "All pairs", "log_score"))`. The counts
+  add a little more, and they give the weighted network.
 
-## 12. A fixed penalty on links
+## 10. Variants that did not make the cut
 
-Models 3–6 infer dense networks, and a learned density does not fix it. A
-blunter option is to penalise links directly. Model 3 was refitted with a
-constant *c* subtracted from every pair's log-likelihood ratio, which
-multiplies the prior odds of each latent link by e<sup>−c</sup>
-(`R/reconstruct_penalty.R`). *c* is fixed, not learned, and scored on the
-held-out dates (`R/penalty_scan.R`). These are short runs: 2 chains of
-10,000 iterations each, on the held-out data only.
+Other models were fitted on the way to models 3 and 4 and scored on the
+same held-out dates. Their scripts are still in `R/`. Except in 3e, the
+plant side of detection is visitation alone, without the floral survey.
 
-```{r penalty}
+- **3a. Model 3 with visitation only** (`R/reconstruct_metaweb.R`): the
+  plant activity without bloom presence.
+- **3b. No metaweb** (`R/reconstruct_abundance.R`): one block model per
+  site-year with abundance-driven detection, no co-occurrence and no
+  learned density.
+- **3c. Pair strengths** (`R/reconstruct_metaweb_pair.R`): 3a plus τ·η<sub>ij</sub>
+  in log λ, a strength per species pair shared across site-years
+  (η ~ N(0, 1) on 15 Gauss–Hermite nodes, summed out).
+- **3d. Date effects** (`R/reconstruct_metaweb_date.R`): 3a plus
+  δ<sub>kt</sub> ~ N(0, ω²) in log λ, shared by every pair on a site and
+  date; on a held-out date it is averaged over.
+- **3e. Pair strengths with bloom** (`ECO_FLORAL=1 R/reconstruct_metaweb_pair.R`):
+  model 3 plus pair strengths, or model 4 fitted to recorded / not recorded
+  instead of counts.
+- **Link penalty** (`R/reconstruct_penalty.R`): 3b with a fixed constant *c*
+  subtracted from every pair's log-likelihood ratio.
+
+Held-out scores are given both species were netted on the date (section 8).
+
+```{r variants}
+var_dirs <- c(`2. Metaweb` = "reconstruction_metaweb_beta",
+              `3. Metaweb + abundance` = "reconstruction_metaweb_floral",
+              `3a. Visitation only` = "reconstruction_metaweb",
+              `3b. No metaweb` = "reconstruction_abundance",
+              `3c. 3a + pair strengths` = "reconstruction_metaweb_pair",
+              `3d. 3a + date effects` = "reconstruction_metaweb_date",
+              `3e. 3 + pair strengths` = "reconstruction_metaweb_pair_floral",
+              `4. Interaction rates` = "reconstruction_metaweb_count_floral")
+var_ho <- c("Metaweb Beta", "Metaweb + floral", "Metaweb", "Abundance", "Metaweb + pair",
+            "Metaweb + date", "Metaweb + floral + pair", "Metaweb + floral + counts")
+var_tab <- bind_rows(lapply(seq_along(var_dirs), function(i) {
+  nw <- read.csv(file.path("data", var_dirs[i], "networks.csv"))
+  m <- var_ho[i]
+  tibble(Model = names(var_dirs)[i],
+         ratio = sum(nw$links_expected) / sum(nw$links_observed),
+         conn = sum(nw$links_expected) / sum(nw$n_pairs),
+         new = sc_get(m, "Not recorded before"),
+         rep = sc_get(m, "Recorded before"),
+         ls = sc_get(m, "All pairs", "log_score"),
+         auc = sc_get(m, "All pairs", "auc"),
+         ls_unc = sm_get(m, "All pairs", "log_score"))
+}))
+var_get <- function(m, what) var_tab[[what]][var_tab$Model == m]
+var_tab |>
+  transmute(Model, `Inferred ÷ recorded` = sprintf("%.1f", ratio),
+            Connectance = sprintf("%.0f%%", 100 * conn),
+            `New records predicted` = sprintf("%.0f", new),
+            `Repeat records predicted` = sprintf("%.0f", rep),
+            `Log score` = sprintf("%.3f", ls), AUC = sprintf("%.3f", auc),
+            `Log score, unconditional` = sprintf("%.3f", ls_unc))
+```
+
+```{r variants-extra}
+pr_tau <- median(filter(read.csv("data/reconstruction_metaweb_pair/params.csv"), kept)$tau)
+dt_omega <- median(filter(read.csv("data/reconstruction_metaweb_date/params.csv"), kept)$omega)
+dt_sy <- read.csv("data/reconstruction_metaweb_date/date_effects.csv") |>
+  group_by(site_year) |> summarise(delta = mean(delta), .groups = "drop") |>
+  left_join(read.csv("data/reconstruction_metaweb_date/networks.csv"), by = "site_year")
 pen <- read.csv("data/holdout_check/penalty_scan.csv")
 pen |>
   transmute(`Penalty c` = penalty,
@@ -2109,307 +1859,61 @@ pen |>
             Connectance = sprintf("%.0f%%", 100 * connectance),
             `Recorded pairs kept as links` = sprintf("%.0f%%", 100 * recorded_kept),
             `b0` = sprintf("%.2f", b0),
-            `New records predicted` = sprintf("%.0f", new_pred),
-            `Repeat records predicted` = sprintf("%.0f", rep_pred),
-            `Log score, all pairs` = sprintf("%.3f", log_score))
+            `New records predicted` = sprintf("%.0f", new_pred_cond),
+            `Repeat records predicted` = sprintf("%.0f", rep_pred_cond),
+            `Log score` = sprintf("%.3f", log_score_cond), AUC = sprintf("%.3f", auc_cond))
 ```
 
-Actual records on the held-out dates: `r pen$new_actual[1]` new,
-`r pen$rep_actual[1]` repeats. *c* = 0 is model 3.
+The link-penalty runs are short (2 chains of 10,000 iterations, held-out
+data only); *c* = 0 is variant 3b. Actual records on the held-out dates,
+given both species: `r sc_get("Pooled Beta", "Not recorded before", "recorded")` new,
+`r sc_get("Pooled Beta", "Recorded before", "recorded")` repeats.
 
-- **A penalty controls density, abruptly.** At *c* = 1 the latent networks
-  already collapse to about the recorded ones. From *c* = 4 the model drops
-  pairs that were recorded: a single record is worth only about 6 log-units
-  against the false-positive rate.
-- **Detection breaks as a result.** With few unrecorded links, the records
-  have to be explained by high detection (*b*<sub>0</sub> rises from
-  `r sprintf("%.2f", pen$b0[1])` to `r sprintf("%.2f", pen$b0[2])`), and the
-  model then predicts `r sprintf("%.0f", pen$rep_pred[2])` repeat records
-  where `r pen$rep_actual[1]` occurred.
-- **Every penalty scores worse than none.** Most recorded pairs are seen on
-  a single date, which only fits low detection, and low detection implies
-  many missed links. A penalty asserts the opposite and the repeat records
-  contradict it.
+- **Pair strengths are the largest single gain.** Adding them improves the
+  log score from `r sprintf("%.3f", var_get("3a. Visitation only", "ls"))` to
+  `r sprintf("%.3f", var_get("3c. 3a + pair strengths", "ls"))` without bloom (3a → 3c) and from
+  `r sprintf("%.3f", var_get("3. Metaweb + abundance", "ls"))` to
+  `r sprintf("%.3f", var_get("3e. 3 + pair strengths", "ls"))` with it (3 → 3e). τ ≈
+  `r sprintf("%.2f", pr_tau)` in 3c: one standard deviation multiplies a pair's
+  rate by about `r sprintf("%.1f", exp(pr_tau))`. Fitting the strengths to
+  counts (model 4) adds a little more. This is the case for a weighted
+  network (section 9).
+- **Bloom presence helps predict species, not links.** Scored
+  unconditionally, model 3 beats 3a
+  (`r sprintf("%.3f", var_get("3. Metaweb + abundance", "ls_unc"))` against
+  `r sprintf("%.3f", var_get("3a. Visitation only", "ls_unc"))`). Given that both species
+  were netted, it does worse (`r sprintf("%.3f", var_get("3. Metaweb + abundance", "ls"))`
+  against `r sprintf("%.3f", var_get("3a. Visitation only", "ls"))`), and so does 3e against
+  3c. The survey says which plants will be netted on a date, which the
+  conditional score takes as given. Once the plant is known to have been
+  netted, the survey seems to add noise, for instance on dates when a
+  netted plant was in none of the quadrats.
+- **The metaweb helps** (3b → 3a, log score
+  `r sprintf("%.3f", var_get("3b. No metaweb", "ls"))` → `r sprintf("%.3f", var_get("3a. Visitation only", "ls"))`):
+  without it, pairs whose activity never overlapped got the prior link
+  probability, which is why co-occurrence became part of model 3. With Beta
+  detection the gain is small (model 1 → 2).
+- **Given the species, sparse networks predict too few new records.** The
+  link penalty brings the networks down to about the recorded ones, and
+  then predicts `r sprintf("%.0f", pen$new_pred_cond[2])` new records at *c* = 1 against
+  `r sc_get("Pooled Beta", "Not recorded before", "recorded")` actual, scoring worse at
+  every *c*. The unpenalised networks predict about the right number. So
+  the held-out records do support dense latent networks, provided the
+  detection model knows the activities. Unconditionally, this was masked by
+  the species that did not turn up.
+- **Date effects are real but do not help (3d).** ω ≈
+  `r sprintf("%.2f", dt_omega)`, and the log score is about that of 3a. Detection is
+  low, and below a rate of 1 per date the chance of a record rises faster
+  than proportionally with the date effect, so averaging over an unknown
+  date effect *raises* predicted detection on a new date. The mean date
+  effect of a site-year falls with its size (correlation
+  `r sprintf("%.2f", cor(dt_sy$delta, log(dt_sy$n_specimens)))` with log specimens): in large,
+  species-rich site-years each pair is recorded less often than its
+  species' activities imply. The protocol stops the clock while a specimen
+  is handled, so this is not handling time eating into search time. But a
+  netter can only take one insect at a time.
 
-## 13. Model 7: floral surveys in the plant activity
-
-Until here the plant side of detection was the number of bees netted on the
-plant, which comes from the same records as the links. The lab's field
-protocol and its floral surveys, received on 1 December 2026, give an
-independent measure.
-
-**The protocol.** On each visit one person netted for 60 minutes of search
-time, with the timer stopped while a specimen was handled, walking the whole
-350 m transect at about one minute per 12 m. Search time is therefore spread
-along the plot, not over flowers, and a plant's share of it should follow
-how much of the plot it occupies. On the same day, flowering plants were
-recorded in 1 m² quadrats laid along the transect. Kremen, M'Gonigle &
-Ponisio (2018, *Front. Ecol. Evol.* 6:170) used the number of quadrats in
-which a plant was flowering as its abundance, and so do we. The cover
-scores recorded with them are not on one scale across years and are not
-used.
-
-```{r floral-data}
-fl_status <- read.csv("data/holdout_check/floral_status.csv")
-fl_check <- read.csv("data/holdout_check/floral_check.csv")
-fl_sd <- read.csv("data/independent/site_dates.csv")
-fl_fit <- readRDS("data/abundance_floral/fits.rds")$plant
-fl_plant <- read.csv("data/abundance_floral/plant_activity.csv")
-fl_dir <- "data/reconstruction_abundance_floral"
-fl_theta <- read.csv(file.path(fl_dir, "theta.csv")) |> filter(kept) |> mutate(chain = factor(chain))
-fl_networks <- read.csv(file.path(fl_dir, "networks.csv")) |>
-  mutate(status = factor(status, levels = names(pal_status)),
-         ratio = links_expected / links_observed)
-fl_pairs <- read.csv(file.path(fl_dir, "pairs.csv"))
-fl_models <- c("Recorded only", "Abundance", "Abundance + floral", "Metaweb")
-fl_sum <- read.csv("data/holdout_check/summary.csv") |>
-  filter(model %in% fl_models) |> mutate(model = factor(model, levels = fl_models))
-fl_get <- function(m, cls, what = "predicted") fl_sum[[what]][fl_sum$model == m & fl_sum$pair_class == cls]
-fl_ck <- function(act, cov, what = "heldout_log_score")
-  fl_check[[what]][fl_check$plant_activity == act & fl_check$covariates == cov]
-```
-
-A survey exists for `r sum(fl_sd$has_veg)` of the `r nrow(fl_sd)` netting
-dates, `r sum(fl_sd$veg_gap_days == 0, na.rm = TRUE)` of them on the same
-day. Two limits of these data matter:
-
-- Only quadrats with a flower were entered, and the number laid is not
-  recorded. The 2018 paper says 50 and the 2014 protocol 66, and the
-  quadrat labels changed several times in between. Counts are comparable
-  within a site-year, less so between years.
-- A plant can be flowering in the plot and fall in no quadrat.
-
-### Do the surveys say when a link is recorded?
-
-Take the pairs recorded in a site-year as known links, and ask on which of
-its dates each was recorded.
-
-```{r floral-status}
-fl_status |>
-  transmute(`Plant on that date` = status, `Known link × dates` = link_dates,
-            `Recorded on the date` = sprintf("%.0f%%", 100 * recorded))
-```
-
-A link is recorded more than twice as often on dates when its plant was
-flowering in a quadrat. How many quadrats matters much less than whether
-there was any. Links are still recorded on a fifth of the dates when the
-plant was in no quadrat, so absence from the quadrats is not absence from
-the plot.
-
-### The plant activity model with the survey
-
-The plant model of section 5 gets three fixed effects for the survey of the
-date (`R/abundance.R` with `ECO_FLORAL=1`): the plant was in at least one
-quadrat, the log number of quadrats if so, and no survey that date. The
-baseline is a surveyed date with the plant in no quadrat. Site-year effects
-absorb the changes of layout. Bee activity is unchanged.
-
-```{r floral-coef}
-tibble(Term = c("In at least one quadrat", "log(quadrats in flower)", "No survey that date"),
-       b = fl_fit$fixef[c("fl_in", "fl_lq", "fl_none")]) |>
-  transmute(Term, `Coefficient (log visits)` = sprintf("%.2f", b),
-            `Multiplies expected visits by` = c(sprintf("%.1f", exp(b[1])),
-                                                sprintf("%.2f per doubling", 2^b[2]),
-                                                sprintf("%.1f", exp(b[3]))))
-```
-
-```{r floral-activity, fig.height = 3.6}
-a_plant |>
-  select(site_year, Date, species, without = activity) |>
-  inner_join(select(fl_plant, site_year, Date, species, with = activity, quads),
-             by = c("site_year", "Date", "species")) |>
-  mutate(survey = case_when(is.na(quads) ~ "No survey", quads == 0 ~ "In no quadrat",
-                            TRUE ~ "In a quadrat"),
-         survey = factor(survey, levels = c("In no quadrat", "In a quadrat", "No survey"))) |>
-  ggplot(aes(without, with)) +
-  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_point(size = 0.9, alpha = 0.3, colour = "#257de0", stroke = 0) +
-  facet_wrap(~survey) +
-  scale_x_log10() + scale_y_log10() +
-  labs(x = "Plant activity without the survey (expected visits)",
-       y = "With the survey",
-       title = "What the survey changes in a plant's activity on a date",
-       subtitle = "One point per plant × site × date")
-```
-
-The survey is independent of the netting, so on a held-out date it is still
-known. That gives a direct test: for links known from the other dates of a
-site-year, how well does each plant activity say whether the link is
-recorded on the held-out date (`R/floral_vs_visitation.R`)?
-
-```{r floral-check}
-fl_check |>
-  filter(covariates != "Bee activity only" | plant_activity == "Visitation only") |>
-  transmute(`Plant activity` = if_else(covariates %in% c("Bee activity only", "+ floral survey"), "—", plant_activity),
-            `Covariates of the regression` = covariates,
-            `Deviance explained, all dates` = sprintf("%.3f", deviance_explained),
-            `Log score per link × date, held-out dates` = sprintf("%.4f", heldout_log_score)) |>
-  distinct()
-```
-
-With the survey inside the plant activity, the held-out log score improves
-from `r sprintf("%.3f", fl_ck("Visitation only", "+ plant activity"))` to
-`r sprintf("%.3f", fl_ck("With floral surveys", "+ plant activity"))`, and
-adding the raw survey on top no longer helps
-(`r sprintf("%.3f", fl_ck("With floral surveys", "+ plant activity + floral survey"))`):
-the activity carries what the survey knows.
-
-### Model 7
-
-Model 3 refitted with this plant activity and nothing else changed
-(`ECO_FLORAL=1 Rscript R/reconstruct_abundance.R`, output in
-`data/reconstruction_abundance_floral/`).
-
-```{r floral-theta}
-bind_rows(`3. Abundance` = ab_theta, `7. Abundance + floral` = fl_theta, .id = "Model") |>
-  group_by(Model) |>
-  summarise(across(c(b0, b1, b2, latent_links),
-                   list(med = median, lo = ~ quantile(.x, 0.025), hi = ~ quantile(.x, 0.975),
-                        rhat = ~ ab_rhat(.x, chain))), .groups = "drop") |>
-  pivot_longer(-Model, names_to = c("Parameter", ".value"),
-               names_pattern = "(.*)_(med|lo|hi|rhat)") |>
-  transmute(Model, Parameter = recode(Parameter, b0 = "b0 (intercept)", b1 = "b1 (bee activity)",
-                                      b2 = "b2 (plant activity)",
-                                      latent_links = "Latent links, all networks"),
-            Median = signif(med, 3), `95% interval` = sprintf("%.3g – %.3g", lo, hi),
-            `R-hat` = sprintf("%.3f", rhat))
-```
-
-```{r floral-links, fig.height = 4}
-fl_cmp <- ab_networks |>
-  select(site_year, status, without = links_expected) |>
-  left_join(select(fl_networks, site_year, with = links_expected), by = "site_year")
-p_fl1 <- ggplot(fl_cmp, aes(without, with, colour = status)) +
-  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  geom_point(size = 2.2, alpha = 0.85, stroke = 0) +
-  scale_colour_manual(values = pal_status) +
-  expand_limits(x = 0, y = 0) +
-  labs(x = "Expected links, model 3", y = "Expected links, model 7",
-       title = "Links per network")
-fl_pp <- ab_pairs |>
-  select(site_year, plant, pollinator, n_detected, without = prob) |>
-  inner_join(select(fl_pairs, site_year, plant, pollinator, with = prob),
-             by = c("site_year", "plant", "pollinator")) |>
-  filter(n_detected == 0)
-p_fl2 <- ggplot(fl_pp, aes(without, with)) +
-  geom_bin2d(bins = 40) +
-  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
-  scale_fill_gradientn(colours = ramp_blue[-1], trans = "log10", name = "Pairs") +
-  labs(x = "P(link), model 3", y = "P(link), model 7",
-       title = "Unrecorded pairs") +
-  theme(legend.position = "right")
-p_fl1 + p_fl2
-```
-
-```{r floral-holdout}
-fl_sum |>
-  mutate(pair_class = factor(pair_class, levels = c("All pairs", "Recorded before", "Not recorded before"))) |>
-  arrange(pair_class, model) |>
-  transmute(Pairs = pair_class, Model = model, n = pairs, `Recorded on held-out date` = recorded,
-            Predicted = sprintf("%.1f", predicted),
-            `Log score (per pair)` = sprintf("%.4f", log_score),
-            Brier = sprintf("%.4f", brier), AUC = sprintf("%.3f", auc))
-```
-
-### What this shows
-
-- **The surveys help say when a link is recorded.** On the held-out dates
-  model 7 scores `r sprintf("%.3f", fl_get("Abundance + floral", "All pairs", "log_score"))`
-  per pair against `r sprintf("%.3f", fl_get("Abundance", "All pairs", "log_score"))`
-  for model 3, and ranks new pairs better (AUC
-  `r sprintf("%.2f", fl_get("Abundance + floral", "Not recorded before", "auc"))` against
-  `r sprintf("%.2f", fl_get("Abundance", "Not recorded before", "auc"))`). That
-  is as good as model 4, which gets there with a metaweb and no survey.
-- **Repeat records come closer.** Model 7 predicts
-  `r sprintf("%.0f", fl_get("Abundance + floral", "Recorded before"))` repeat records
-  against `r fl_get("Abundance", "Recorded before", "recorded")` actual
-  (model 3: `r sprintf("%.0f", fl_get("Abundance", "Recorded before"))`): a link
-  is no longer expected on dates when its plant was not in flower.
-- **The density of the networks does not move.** Inferred links are
-  `r sprintf("%.1f", sum(fl_networks$links_expected) / sum(fl_networks$links_observed))`×
-  the recorded ones (model 3: `r sprintf("%.1f", sum(ab_networks$links_expected) / sum(ab_networks$links_observed))`×),
-  and the detection parameters are nearly the same. New records are still
-  over-predicted: `r sprintf("%.0f", fl_get("Abundance + floral", "Not recorded before"))`
-  against `r fl_get("Abundance", "Not recorded before", "recorded")`.
-- **What the survey adds is phenology, not abundance.** Whether a plant was
-  in flower on the date carries almost all of the gain; how many quadrats it
-  filled adds little. The level of detection, and with it the density, is
-  still not pinned down.
-- **The total number of links mixes less well than in model 3**
-  (R-hat `r sprintf("%.2f", ab_rhat(fl_theta$latent_links, fl_theta$chain))`
-  against `r sprintf("%.2f", ab_rhat(ab_theta$latent_links, ab_theta$chain))`):
-  one chain sits about 1% below the other three. The detection parameters
-  agree between chains.
-- **The plant covariate is still partly circular.** The activity remains
-  expected visits, now informed by the survey. A plant side built from the
-  surveys alone was not tried, because a fifth of the dates with a record
-  have the plant in no quadrat.
-- **Next in this line:** the same plant activity in model 4, where the
-  metaweb already brings a similar gain by another route.
-
-## 14. All models compared
-
-```{r compare}
-nets_all <- list(`1. Pooled Beta` = networks, `2. Metaweb + Beta` = mb_networks,
-                 `3. Abundance` = ab_networks, `4. Metaweb + abundance` = mw_networks,
-                 `5. Metaweb + abundance + pair` = pr_networks,
-                 `6. Metaweb + abundance + date` = dt_networks,
-                 `7. Abundance + floral` = fl_networks)
-par_all <- list(`3. Abundance` = ab_theta, `4. Metaweb + abundance` = mw_par,
-                `5. Metaweb + abundance + pair` = pr_par, `6. Metaweb + abundance + date` = dt_par,
-                `7. Abundance + floral` = fl_theta)
-ho_name <- setNames(c("Pooled Beta", "Metaweb Beta", "Abundance", "Metaweb", "Metaweb + pair",
-                      "Metaweb + date", "Abundance + floral"), names(nets_all))
-cmp_sum <- read.csv("data/holdout_check/summary.csv")
-ho_get <- function(m, cls, what) cmp_sum[[what]][cmp_sum$model == m & cmp_sum$pair_class == cls]
-cmp_tab <- bind_rows(lapply(names(nets_all), function(m) {
-  nw <- nets_all[[m]]; th <- par_all[[m]]
-  tibble(Model = m,
-         `Inferred ÷ recorded links` = sprintf("%.1f", sum(nw$links_expected) / sum(nw$links_observed)),
-         Connectance = sprintf("%.0f%%", 100 * sum(nw$links_expected) / sum(nw$n_pairs)),
-         `Detection (b0, b1, b2)` = if (is.null(th)) "—" else
-           sprintf("%.2f, %.2f, %.2f", median(th$b0), median(th$b1), median(th$b2)),
-         `New records predicted` = sprintf("%.0f", ho_get(ho_name[m], "Not recorded before", "predicted")),
-         `AUC, new pairs` = sprintf("%.2f", ho_get(ho_name[m], "Not recorded before", "auc")),
-         `Repeat records predicted` = sprintf("%.0f", ho_get(ho_name[m], "Recorded before", "predicted")),
-         `Log score, all pairs` = sprintf("%.3f", ho_get(ho_name[m], "All pairs", "log_score")))
-}))
-obs_row <- function(m) tibble(Model = paste0("Observed network (", m, ")"),
-                              `Inferred ÷ recorded links` = "1.0",
-                              Connectance = sprintf("%.0f%%", 100 * sum(networks$links_observed) / sum(networks$n_pairs)),
-                              `Detection (b0, b1, b2)` = "—",
-                              `New records predicted` = sprintf("%.1f", ho_get(m, "Not recorded before", "predicted")),
-                              `AUC, new pairs` = "—",
-                              `Repeat records predicted` = sprintf("%.0f", ho_get(m, "Recorded before", "predicted")),
-                              `Log score, all pairs` = sprintf("%.3f", ho_get(m, "All pairs", "log_score")))
-bind_rows(cmp_tab, obs_row("Recorded only"), obs_row("Recorded only + date"))
-```
-
-On the held-out dates, `r ho_get("Metaweb", "Not recorded before", "recorded")`
-pairs not recorded before and `r ho_get("Metaweb", "Recorded before", "recorded")`
-recorded before were seen. "Observed network" rows use the recorded pairs
-as the only links, with the detection of model 3 or model 6. Connectance is
-among the species recorded in each site-year.
-
-- **The metaweb makes networks sparser and predictions better,** with either
-  detection model (1 → 2 and 3 → 4). With Beta detection it also converges
-  cleanly: no pair's link probability differs by more than 0.2 between
-  chains in model 2.
-- **Abundance-driven detection is what predicts well.** It knows which pairs
-  will be recorded again and which new ones will appear (3 and 4 against 1
-  and 2), at the price of much denser networks.
-- **Pair strengths and date effects add little or hurt** (5 and 6 against 4).
-- **Floral surveys improve model 3 about as much as the metaweb does**
-  (7 against 3 and 4), and bring the predicted repeat records closest to
-  the actual number, with no change in density.
-- **Every model predicts 2–2.6 times too many new records,** at connectances
-  from 49% to 90%. The number of links is not what drives it; what a link
-  implies for the chance of a record is.
-- **Density is not settled by these data.** Models 1 and 3 predict the same
-  number of new records with connectances of 61% and 90%.
-  Rankings of unrecorded pairs within a network are more robust than counts.
-
-## 15. A first look at assembly
+## 11. A first look at assembly
 
 The question behind this work is whether the paper's conclusions about
 community assembly survive once missed interactions are accounted for. The
@@ -2437,11 +1941,11 @@ asm |>
 
 ```{r assembly-plot, fig.height = 4}
 asm |>
-  filter(status == "assembling", !is.na(ypr), Model %in% c("Recorded", "2. Metaweb + Beta", "4. Metaweb + abundance")) |>
+  filter(status == "assembling", !is.na(ypr)) |>
   ggplot(aes(ypr, conn, colour = Model)) +
   geom_point(size = 1.8, alpha = 0.6, stroke = 0) +
   geom_smooth(method = "lm", se = FALSE, linewidth = 0.8) +
-  scale_colour_manual(values = unname(pal_link)) +
+  scale_colour_manual(values = c(Recorded = "#8c8c8c", pal_model[names(nets_all)])) +
   scale_y_continuous(labels = scales::percent) +
   labs(x = "Years since restoration", y = "Connectance of the network",
        title = "Assembling hedgerows: connectance with age",
@@ -2449,102 +1953,121 @@ asm |>
 ```
 
 ```{r assembly-slopes}
-asm |>
+asl <- asm |>
   filter(status == "assembling", !is.na(ypr)) |>
   group_by(Model) |>
   summarise(slope = coef(lm(conn ~ ypr))[2],
-            p = summary(lm(conn ~ ypr))$coefficients[2, 4], .groups = "drop") |>
-  transmute(Model, `Change in connectance per year` = sprintf("%+.3f", slope),
-            `p (slope = 0)` = sprintf("%.2f", p))
+            p = summary(lm(conn ~ ypr))$coefficients[2, 4], .groups = "drop")
+asl |> transmute(Model, `Change in connectance per year` = sprintf("%+.3f", slope),
+                 `p (slope = 0)` = sprintf("%.2f", p))
+asl_get <- function(m, what = "slope") asl[[what]][asl$Model == m]
 ```
 
-- **Recorded connectance is highest in unrestored sites.** Every model keeps
-  that ordering, but the difference is small under the abundance-driven
-  models, where all networks are close to saturated. Mature sites yield the
-  most specimens per network.
-- **Connectance falls slightly as hedgerows age, recorded or inferred,** but
-  only model 1 gives a slope clearly different from zero, and it is three
-  times the recorded one. Under models 3–6 the slope is smaller than the
-  recorded one. The slopes ignore the repeated measures of sites, so the
-  p-values are only a rough guide.
+- **Recorded connectance is highest in unrestored sites.** Models 1 and 2
+  keep that ordering. Under model 3 the three groups nearly meet, because
+  inferred connectance is high everywhere. Mature sites yield the most
+  specimens per network.
+- **Connectance falls slightly as hedgerows age, recorded or inferred**
+  (recorded: `r sprintf("%+.3f", asl_get("Recorded"))` per year,
+  *p* = `r sprintf("%.2f", asl_get("Recorded", "p"))`). Only model 1 gives a slope
+  clearly different from zero, `r sprintf("%+.3f", asl_get("1. Pooled Beta"))` per year
+  (*p* = `r sprintf("%.2f", asl_get("1. Pooled Beta", "p"))`), about three times the
+  recorded one. Models 2 and 3 stay close to the recorded slope
+  (`r sprintf("%+.3f", asl_get("2. Metaweb"))` and `r sprintf("%+.3f", asl_get("3. Metaweb + abundance"))`).
+  The slopes ignore the repeated measures of sites, so the *p*-values are
+  only a rough guide.
 - **So the answer depends on the detection model,** which is the part the
   data do not pin down. Connectance is the wrong quantity to settle the
   assembly question with; the paper's comparisons of network shape and
   species roles should be less sensitive to overall density, and are the
   next thing to compute on posterior samples.
 
-## 16. Open problems
+## 12. Open problems
 
-1. **What a link implies for records.** All models over-predict new records
-   on held-out dates. Pair strengths, date effects and a link penalty do not
-   fix it. The lead from section 11 is dilution: fixed netting time spread
-   over more species in large site-years.
-2. **Independent abundance.** The floral surveys are now in the plant's
-   activity (section 13) and improve predictions without settling the
-   density. Still to do with them: the same activity in model 4; plants
-   that flowered in the quadrats but were never netted, which are outside
-   the networks so far; and the cover scores, once the lab says which years
-   use which scale. Pan-trap catches of bees (`data/specimens-complete.csv`)
-   are not used: netted counts predict records better, and pans are only
-   sorted to species up to 2011. Weather and session length per date are in
-   the same table.
-3. **The target.** With interaction rates that differ between pairs, a
-   binary link is close to unidentifiable. A weighted latent network of
-   interaction rates may be the better object.
+1. **Species on a date.** More than a third of held-out records involve a
+   species not recorded on the other dates, and whether a known species
+   turns up on a date is not modelled at all. A species-occupancy layer
+   (which species are present and active on each date) would complete the
+   model and let it be scored unconditionally.
+2. **Bloom and links.** The floral survey improves predictions of which
+   plants are netted, but makes link predictions given the species slightly
+   worse (section 10). Using bloom in an occupancy layer rather than in
+   detection may be the better place for it.
+3. **Weighted networks in rgraphtool.** Model 4 sums its pair strengths
+   out on a fixed normal prior, outside the block model. A latent Poisson
+   multigraph with a measurement model for counts would put the weights
+   under the block-model prior, so pairs in the same groups share rates.
+   That needs work in rgraphtool (milestone 15 of its roadmap).
 4. **The paper's analyses on posterior samples:** network dissimilarity and
-   species roles, under at least models 2 and 4.
-5. **Missing species.** More than a third of held-out records involve a
-   species not recorded on the other dates. That needs a species-occupancy
-   layer.
-6. **Mixing** of pair-level probabilities in models 4–6, and of the
-   co-occurrence slope *r*<sub>1</sub>.
-7. **Activity model.** The plant model over-predicts mid-range totals under
-   `nAGQ = 0`; refit with the Laplace approximation.
+   species roles, under models 3 and 4, binary and weighted.
+5. **Dilution.** Variant 3d suggests each pair is recorded less often in
+   large site-years. A detection term for the number of species or
+   specimens active on the site-date would test it.
+6. **Mixing** of pair-level metaweb probabilities, of the co-occurrence
+   slope *r*<sub>1</sub> and of the density spread σ in models 3 and 4. The
+   detection parameters and model 4's rates mix well.
+7. **Activity model.** Refit with the Laplace approximation (`nAGQ = 1`).
+   Pan-trap catches of bees (`data/specimens-complete.csv`) are not used:
+   netted counts predict records better, and pans are sorted to species
+   only up to 2011.
 
-## 17. Reproducing
+## 13. Reproducing
 
-Run from the repo root. The report reads the combined outputs of every
-model, so all of them must exist before it renders. Requires rgraphtool
-≥ 0.7.2 (`llr_block_state()`, branch `llr-state`).
+Run from the repo root. The report reads the combined outputs of the four
+models, the variants of section 10, the held-out check and the floral check,
+so all must exist before it renders. Requires rgraphtool ≥ 0.7.2
+(`llr_block_state()`, branch `llr-state`).
 
 ```
-Rscript R/read_networks.R            # site-year graphs -> data/gt/
-Rscript R/abundance.R                # activity models -> data/abundance/
-for m in pooled metaweb_beta abundance metaweb metaweb_pair metaweb_date; do
-  for k in 1 2 3 4; do ECO_WORKERS=50 Rscript R/reconstruct_$m.R chain $k & done
-done; wait
-for m in pooled metaweb_beta abundance metaweb metaweb_pair metaweb_date; do Rscript R/reconstruct_$m.R combine; done
+Rscript R/read_networks.R              # site-year graphs -> data/gt/
+Rscript R/independent_abundance.R      # floral surveys and pan traps -> data/independent/
+for h in 0 1; do                       # h = 1: held-out dates dropped
+  ECO_HOLDOUT=$h Rscript R/abundance.R               # visitation only -> data/abundance*/
+  ECO_FLORAL=1 ECO_HOLDOUT=$h Rscript R/abundance.R  # with bloom presence -> data/abundance_floral*/
+done
 
-# held-out refits (one random date dropped from each site-year with >= 4 dates)
-ECO_HOLDOUT=1 Rscript R/abundance.R
-for m in pooled metaweb_beta abundance metaweb metaweb_pair metaweb_date; do
-  for k in 1 2 3 4; do ECO_HOLDOUT=1 ECO_WORKERS=50 Rscript R/reconstruct_$m.R chain $k & done
-done; wait
-for m in pooled metaweb_beta abundance metaweb metaweb_pair metaweb_date; do ECO_HOLDOUT=1 Rscript R/reconstruct_$m.R combine; done
-
-# model 7 (section 13): floral surveys in the plant activity, then model 3 again
-Rscript R/independent_abundance.R    # floral surveys and pan traps -> data/independent/
+# models 1-4 and variant 3e (c = 0), all dates and held-out
+for h in 0 1; do for k in 1 2 3 4; do
+  ECO_HOLDOUT=$h ECO_WORKERS=50 Rscript R/reconstruct_pooled.R chain $k &
+  ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_beta.R chain $k &
+  ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R chain $k &
+  for c in 0 1; do
+    ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=$c ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R chain $k &
+  done
+done; done; wait
 for h in 0 1; do
-  ECO_FLORAL=1 ECO_HOLDOUT=$h Rscript R/abundance.R
-  for k in 1 2 3 4; do ECO_FLORAL=1 ECO_HOLDOUT=$h ECO_WORKERS=50 Rscript R/reconstruct_abundance.R chain $k & done
-done; wait
-for h in 0 1; do ECO_FLORAL=1 ECO_HOLDOUT=$h Rscript R/reconstruct_abundance.R combine; done
+  ECO_HOLDOUT=$h Rscript R/reconstruct_pooled.R combine
+  ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_beta.R combine
+  ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R combine
+  for c in 0 1; do
+    ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=$c ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R combine
+  done
+done
 
-Rscript R/holdout_check.R
-Rscript R/floral_vs_visitation.R     # known links: does the survey say when they are recorded
-
-# link penalty scan (section 12), short runs on the held-out data
+# variants (section 10), all dates and held-out
+for h in 0 1; do for m in abundance metaweb metaweb_pair metaweb_date; do for k in 1 2 3 4; do
+  ECO_HOLDOUT=$h ECO_WORKERS=50 Rscript R/reconstruct_$m.R chain $k &
+done; done; done; wait
+for h in 0 1; do for m in abundance metaweb metaweb_pair metaweb_date; do
+  ECO_HOLDOUT=$h Rscript R/reconstruct_$m.R combine
+done; done
 for c in 1 2 4 6; do for k in 1 2; do
   ECO_HOLDOUT=1 ECO_SHORT=1 ECO_WORKERS=50 Rscript R/reconstruct_penalty.R chain $k $c &
 done; done; wait
 for c in 1 2 4 6; do ECO_HOLDOUT=1 ECO_SHORT=1 Rscript R/reconstruct_penalty.R combine $c; done
-Rscript R/penalty_scan.R
 
+Rscript R/holdout_check.R
+Rscript R/floral_vs_visitation.R
+Rscript R/penalty_scan.R              # after the held-out check
 Rscript -e 'rmarkdown::render("reports/latent_networks.Rmd")'
 ```
 
-`ECO_WORKERS` sets the fork workers of models 1 and 3 (default 100); the
-metaweb models run in one process per chain. Approximate times per chain:
-model 1, 24 min at 100 workers; model 2, 12 min; model 3, 44 min; model 4,
-24 min; model 5, 45 min; model 6, 36 min; model 7, as model 3. `./run_all.sh`
-runs all of the above in order.
+`ECO_WORKERS` sets the fork workers of the per-site-year samplers
+(`reconstruct_pooled.R`, `reconstruct_abundance.R`; default 100); the
+metaweb models run in one process per chain. `ECO_ITER_SCALE=2` doubles the
+burn-in and sampling of the metaweb scripts and must be given to their
+`combine` as well. `ECO_COUNTS=1` fits `reconstruct_metaweb_pair.R` to
+specimen counts (model 4, into `data/reconstruction_metaweb_count*`).
+Approximate times per chain: model 1, 24 min at 100 workers; model 2,
+12 min; model 3, 50 min; variant 3e, 85 min; model 4, 110 min. `./run_all.sh` runs all of the
+above in order.

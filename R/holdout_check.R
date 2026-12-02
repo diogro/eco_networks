@@ -11,23 +11,41 @@
 #     posterior draws of (alpha, beta);
 #   - abundance and metaweb models: 1 - exp(-exp(b0 + b1 za + b2 zb)) with the
 #     activities predicted for the held-out date, averaged over draws of b;
-#   - abundance + floral: as the abundance model, with the plant activity
-#     that uses the floral survey of the held-out date (ECO_FLORAL=1);
+#   - metaweb + floral (the main model 3): as the metaweb model, with the plant
+#     activity that uses bloom presence from the floral survey of the held-out
+#     date (ECO_FLORAL=1);
 #   - metaweb + pair effect: averaged over stored posterior states of P(link),
-#     the pair's strength and b (R/reconstruct_metaweb_pair.R);
+#     the pair's strength and b (R/reconstruct_metaweb_pair.R); also with
+#     bloom presence (ECO_FLORAL=1), and the weighted model fitted to specimen
+#     counts (ECO_COUNTS=1), whose detection is 1 - (phi / (phi + lambda))^phi;
 #   - metaweb + date effect: the held-out date's effect is unknown, so
 #     detection is averaged over delta ~ N(0, omega^2) (Gauss-Hermite) and
 #     draws of (b, omega) (R/reconstruct_metaweb_date.R);
 #   - metaweb + pooled Beta: as the pooled Beta, with its own (alpha, beta)
 #     and link probabilities (R/reconstruct_metaweb_beta.R);
 #   - "recorded only": P(link) = 1 for pairs recorded on the other dates and 0
-#     otherwise (the observed network), with the abundance model's detection;
+#     otherwise (the observed network), with model 3's detection (metaweb +
+#     floral; the abundance model's if model 3 has not been fitted);
 #     "recorded only + date" the same with the date-effect model's detection.
 # P(link) and the detection draws are combined as posterior means, ignoring
 # their posterior correlation.
 #
+# Two scores:
+#   - unconditional (summary.csv): every pair of species seen on the other
+#     dates, so a model is also judged on whether the species themselves turn
+#     up on the held-out date, which none of the models describes;
+#   - conditional (summary_conditional.csv, the main score): only pairs whose
+#     plant and bee were both netted on the held-out date, each predicted
+#     given that. Both species are caught if the pair is recorded, or if the
+#     bee is recorded with another plant and the plant with another bee, so
+#       P(rec | both caught) = p / (p + (1 - p) A B),
+#       A = 1 - prod_{other plants i'} (1 - p_i'j),
+#       B = 1 - prod_{other bees j'} (1 - p_ij'),
+#     treating dyads as independent and using only the pairs of the training
+#     species (a species can also be caught with one new to the site-year).
+#
 # Output (data/holdout_check/): pairs.csv (one row per pair x model),
-#   summary.csv
+#   summary.csv, summary_conditional.csv, counts.txt
 # Usage: Rscript R/holdout_check.R
 
 suppressPackageStartupMessages(library(dplyr))
@@ -80,18 +98,17 @@ det_beta <- rowMeans(outer(base$n_detected, hyper$beta, `+`) /
 d_ab <- det_abund(read.csv("data/reconstruction_abundance_holdout/theta.csv"))
 d_mw <- det_abund(read.csv("data/reconstruction_metaweb_holdout/params.csv"))
 
-# abundance model with the floral surveys in the plant activity (ECO_FLORAL=1):
-# its own activities for the held-out dates, centred on its own training table
-fl_dir <- "data/reconstruction_abundance_floral_holdout"
-d_fl <- NULL
-if (file.exists(file.path(fl_dir, "theta.csv"))) {
-  act_fl <- function(what) {
-    read.csv(file.path("data/abundance_floral_holdout", sprintf("%s_activity.csv", what))) |>
-      filter(held_out) |>
-      select(site_year, species, activity)
-  }
-  dd_fl <- readRDS(file.path(fl_dir, "dyad_dates.rds"))
-  z_fl <- base |>
+# models with bloom presence from the floral surveys in the plant activity
+# (ECO_FLORAL=1): their own activities for the held-out dates, centred on
+# their own training dyad-dates
+act_fl <- function(what) {
+  read.csv(file.path("data/abundance_floral_holdout", sprintf("%s_activity.csv", what))) |>
+    filter(held_out) |>
+    select(site_year, species, activity)
+}
+z_floral <- function(dir) {
+  dd_fl <- readRDS(file.path(dir, "dyad_dates.rds"))
+  z <- base |>
     select(site_year, plant, pollinator) |>
     left_join(rename(act_fl("bee"), pollinator = species, bee_act = activity),
               by = c("site_year", "pollinator")) |>
@@ -99,8 +116,14 @@ if (file.exists(file.path(fl_dir, "theta.csv"))) {
               by = c("site_year", "plant")) |>
     mutate(za = log(bee_act) - mean(log(dd_fl$bee_act)),
            zb = log(plant_act) - mean(log(dd_fl$plant_act)))
-  stopifnot(!anyNA(z_fl$za), !anyNA(z_fl$zb))
-  d_fl <- det_abund(read.csv(file.path(fl_dir, "theta.csv")), z_fl$za, z_fl$zb)
+  stopifnot(!anyNA(z$za), !anyNA(z$zb))
+  z
+}
+fl_dir <- "data/reconstruction_metaweb_floral_holdout"
+d_fl <- NULL
+if (file.exists(file.path(fl_dir, "params.csv"))) {
+  z_fl <- z_floral(fl_dir)
+  d_fl <- det_abund(read.csv(file.path(fl_dir, "params.csv")), z_fl$za, z_fl$zb)
 }
 
 # date-effect model: detection averaged over the unknown effect of the date
@@ -142,34 +165,49 @@ prob_of <- function(dir) {
 }
 q <- exp(lq)
 
-# pair-effect model: average over stored posterior states, since detection
-# depends on each pair's sampled strength
-pair_dir <- "data/reconstruction_metaweb_pair_holdout"
-pair_rec <- NULL
-if (file.exists(file.path(pair_dir, "pairs.csv"))) {
+# pair-effect models: average over stored posterior states, since detection
+# depends on each pair's sampled strength. With a fourth stored parameter
+# (phi, the count model) detection is negative binomial.
+pair_pred <- function(dir, za = base$za, zb = base$zb) {
+  if (!file.exists(file.path(dir, "pairs.csv"))) return(NULL)
   key <- paste(base$site_year, base$plant, base$pollinator)
-  pr <- sapply(list.files(pair_dir, "^chain_[0-9]+[.]rds$", full.names = TRUE), function(f) {
+  pr <- sapply(list.files(dir, "^chain_[0-9]+[.]rds$", full.names = TRUE), function(f) {
     ch <- readRDS(f)
     i <- match(key, ch$keys); s <- seq_len(ch$store$i)
     stopifnot(!anyNA(i))
     pA <- ch$store$pA[i, s, drop = FALSE]
     th <- ch$store$theta[s, , drop = FALSE]
-    lam <- outer(base$za, th[, 2]) + outer(base$zb, th[, 3]) +
-      matrix(th[, 1], nrow(base), length(s), byrow = TRUE) + ch$store$eps[ch$mw[i], s, drop = FALSE]
-    rowMeans(pA * (1 - exp(-exp(lam))) + (1 - pA) * q)
+    lam <- exp(outer(za, th[, 2]) + outer(zb, th[, 3]) +
+                 matrix(th[, 1], nrow(base), length(s), byrow = TRUE) + ch$store$eps[ch$mw[i], s, drop = FALSE])
+    det <- if (ncol(th) >= 4L) {
+      phi <- matrix(th[, 4], nrow(base), length(s), byrow = TRUE)
+      -expm1(-phi * log1p(lam / phi))
+    } else -expm1(-lam)
+    rowMeans(pA * det + (1 - pA) * q)
   })
-  pair_rec <- rowMeans(pr)
+  rowMeans(pr)
 }
+pair_dir <- "data/reconstruction_metaweb_pair_holdout"
+pair_rec <- pair_pred(pair_dir)
+pf_dir <- "data/reconstruction_metaweb_pair_floral_holdout"
+cf_dir <- "data/reconstruction_metaweb_count_floral_holdout"
+pf_rec <- if (file.exists(file.path(pf_dir, "pairs.csv"))) with(z_floral(pf_dir), pair_pred(pf_dir, za, zb))
+cf_rec <- if (file.exists(file.path(cf_dir, "pairs.csv"))) with(z_floral(cf_dir), pair_pred(cf_dir, za, zb))
 
 preds <- bind_rows(
-  mutate(base, model = "Recorded only", p_pre = NA_real_, p_link = as.numeric(n_detected > 0), p_det = d_ab),
+  mutate(base, model = "Recorded only", p_pre = NA_real_, p_link = as.numeric(n_detected > 0),
+         p_det = if (is.null(d_fl)) d_ab else d_fl),
   mutate(base, model = "Pooled Beta", p_link = prob_of("data/reconstruction_pooled_holdout"), p_det = det_beta),
   mutate(base, model = "Abundance", p_link = prob_of("data/reconstruction_abundance_holdout"), p_det = d_ab),
-  if (!is.null(d_fl)) mutate(base, model = "Abundance + floral", p_pre = NA_real_,
+  if (!is.null(d_fl)) mutate(base, model = "Metaweb + floral", p_pre = NA_real_,
                              p_link = prob_of(fl_dir), p_det = d_fl),
   mutate(base, model = "Metaweb", p_link = prob_of("data/reconstruction_metaweb_holdout"), p_det = d_mw),
   if (!is.null(pair_rec)) mutate(base, model = "Metaweb + pair", p_link = prob_of(pair_dir),
                                  p_det = NA_real_, p_pre = pair_rec),
+  if (!is.null(pf_rec)) mutate(base, model = "Metaweb + floral + pair", p_link = prob_of(pf_dir),
+                               p_det = NA_real_, p_pre = pf_rec),
+  if (!is.null(cf_rec)) mutate(base, model = "Metaweb + floral + counts", p_link = prob_of(cf_dir),
+                               p_det = NA_real_, p_pre = cf_rec),
   if (!is.null(d_mb)) mutate(base, model = "Metaweb Beta", p_pre = NA_real_,
                              p_link = prob_of(mb_dir), p_det = d_mb),
   if (!is.null(d_dt)) mutate(base, model = "Recorded only + date", p_pre = NA_real_,
@@ -180,10 +218,19 @@ preds <- bind_rows(
   mutate(p_rec = coalesce(p_pre, p_link * p_det + (1 - p_link) * q),
          pair_class = if_else(n_detected > 0, "Recorded before", "Not recorded before"),
          model = factor(model, levels = c("Recorded only", "Recorded only + date", "Pooled Beta",
-                                          "Metaweb Beta", "Abundance", "Abundance + floral", "Metaweb",
-                                          "Metaweb + pair",
+                                          "Metaweb Beta", "Abundance", "Metaweb", "Metaweb + floral",
+                                          "Metaweb + pair", "Metaweb + floral + pair",
+                                          "Metaweb + floral + counts",
                                           "Metaweb + date")))
 stopifnot(!anyNA(preds$p_rec))
+
+# conditional on both species being netted on the held-out date
+caught <- filter(held, site_year %in% h$SiteYear)
+preds <- preds |>
+  mutate(bee_caught = paste(site_year, pollinator) %in% paste(caught$site_year, caught$pollinator),
+         plant_caught = paste(site_year, plant) %in% paste(caught$site_year, caught$plant),
+         both_caught = bee_caught & plant_caught)
+preds$p_cond <- p_given_caught(group_by(preds, model))
 
 auc <- function(p, y) {
   r <- rank(p); n1 <- sum(y == 1); n0 <- sum(y == 0)
@@ -199,6 +246,16 @@ summary_tab <- bind_rows(
             log_score = mean(y * log(p_rec) + (1 - y) * log1p(-p_rec)),
             brier = mean((y - p_rec)^2),
             auc = auc(p_rec, y), .groups = "drop")
+summary_cond <- bind_rows(
+  preds |> mutate(pair_class = "All pairs"),
+  preds
+) |>
+  filter(both_caught) |>
+  group_by(model, pair_class) |>
+  summarise(pairs = n(), recorded = sum(y), predicted = sum(p_cond),
+            log_score = mean(y * log(p_cond) + (1 - y) * log1p(-p_cond)),
+            brier = mean((y - p_cond)^2),
+            auc = auc(p_cond, y), .groups = "drop")
 
 # records on the held-out dates involving a species absent from the other dates
 new_species <- held |>
@@ -207,16 +264,23 @@ new_species <- held |>
   nrow()
 
 write.csv(select(preds, model, site_year, plant, pollinator, n_dates, n_detected, za, zb,
-                 y, p_link, p_det, p_rec, pair_class),
+                 y, p_link, p_det, p_rec, both_caught, p_cond, pair_class),
           file.path(out_dir, "pairs.csv"), row.names = FALSE)
 write.csv(summary_tab, file.path(out_dir, "summary.csv"), row.names = FALSE)
+write.csv(summary_cond, file.path(out_dir, "summary_conditional.csv"), row.names = FALSE)
+b1 <- filter(preds, model == "Recorded only")
 writeLines(as.character(c(held_out_dates = nrow(h), pairs_recorded = sum(held$site_year %in% h$SiteYear),
-                          with_new_species = new_species)),
+                          with_new_species = new_species, pairs = nrow(b1),
+                          pairs_both_caught = sum(b1$both_caught),
+                          recorded_both_caught = sum(b1$y[b1$both_caught]))),
            file.path(out_dir, "counts.txt"))
 
 if (sys.nframe() == 0L) {
   options(width = 150)
   cat(sprintf("%d held-out dates; %d pairs recorded on them, %d involving a species not seen on the other dates\n",
               nrow(h), sum(held$site_year %in% h$SiteYear), new_species))
-  print(as.data.frame(summary_tab), digits = 3)
+  cat("\nUnconditional:\n"); print(as.data.frame(summary_tab), digits = 3)
+  cat(sprintf("\nConditional on both species netted on the held-out date (%d pairs, %d recorded):\n",
+              sum(b1$both_caught), sum(b1$y[b1$both_caught])))
+  print(as.data.frame(summary_cond), digits = 3)
 }

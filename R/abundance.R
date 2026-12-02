@@ -17,13 +17,13 @@
 #         + (1 | observation)                          overdispersion
 # With ECO_FLORAL=1 the plant model also has the floral quadrat survey of the
 #   date (data/independent/, from R/independent_abundance.R) as fixed effects:
-#     fl_in    the plant was flowering in at least one quadrat
-#     fl_lq    log(number of quadrats in flower), 0 if none
+#     fl_in    bloom presence: the plant was flowering in at least one quadrat
 #     fl_none  no survey for the date
-#   The baseline is a surveyed date with the plant in no quadrat. The number
-#   of quadrats laid changed between years and is not recorded; the site-year
-#   effect absorbs it. The survey is independent of the netting, so held-out
-#   dates keep theirs. Output goes to data/abundance_floral/.
+#   The baseline is a surveyed date with the plant in no quadrat. Only
+#   presence is used: the number of quadrats adds little (R/floral_vs_visitation.R),
+#   and the number laid and the cover-score scale changed between years
+#   without being recorded. The survey is independent of the netting, so
+#   held-out dates keep theirs. Output goes to data/abundance_floral/.
 # Activity = expected count on a date leaving out the observation-level
 # effect (its variance enters as exp(sigma^2 / 2)), so it is a shrunk
 # estimate rather than the raw count. (A negative binomial GAMM in mgcv did
@@ -68,7 +68,8 @@ pool_counts <- function(sp_col) {
            count = if_else(held_out, NA_integer_, count))
 }
 
-# floral survey of each plant x date: fl_in, fl_lq, fl_none (see the header)
+# floral survey of each plant x date: fl_in, fl_none (see the header); fl_lq
+# (log quadrats in flower) is kept for the checks but not fitted
 add_floral <- function(d) {
   sd <- read.csv("data/independent/site_dates.csv") |>
     select(site_year = SiteYear, Date, syd = syd.veg, has_veg)
@@ -89,7 +90,7 @@ fit_activity <- function(d, floral = FALSE) {
   d$doy_s2 <- d$doy_s^2
   f <- count ~ doy_s + doy_s2 + (1 + doy_s + doy_s2 | species) +
     (1 | site_year) + (1 | sp_site) + (1 | sp_site_year) + (1 | obs)
-  if (floral) f <- update(f, . ~ . + fl_in + fl_lq + fl_none)
+  if (floral) f <- update(f, . ~ . + fl_in + fl_none)
   glmer(f, family = poisson, data = d, nAGQ = 0,
         control = glmerControl(optimizer = "bobyqa", calc.derivs = FALSE))
 }
