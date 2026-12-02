@@ -11,10 +11,18 @@
 #     posterior draws of (alpha, beta);
 #   - abundance and metaweb models: 1 - exp(-exp(b0 + b1 za + b2 zb)) with the
 #     activities predicted for the held-out date, averaged over draws of b;
+#   - abundance + floral: as the abundance model, with the plant activity
+#     that uses the floral survey of the held-out date (ECO_FLORAL=1);
 #   - metaweb + pair effect: averaged over stored posterior states of P(link),
 #     the pair's strength and b (R/reconstruct_metaweb_pair.R);
+#   - metaweb + date effect: the held-out date's effect is unknown, so
+#     detection is averaged over delta ~ N(0, omega^2) (Gauss-Hermite) and
+#     draws of (b, omega) (R/reconstruct_metaweb_date.R);
+#   - metaweb + pooled Beta: as the pooled Beta, with its own (alpha, beta)
+#     and link probabilities (R/reconstruct_metaweb_beta.R);
 #   - "recorded only": P(link) = 1 for pairs recorded on the other dates and 0
-#     otherwise (the observed network), with the abundance model's detection.
+#     otherwise (the observed network), with the abundance model's detection;
+#     "recorded only + date" the same with the date-effect model's detection.
 # P(link) and the detection draws are combined as posterior means, ignoring
 # their posterior correlation.
 #
@@ -31,7 +39,7 @@ out_dir <- "data/holdout_check"
 dir.create(out_dir, showWarnings = FALSE)
 set.seed(20261205L)
 
-load("data/spec.Rdata")
+spec <- load_spec(holdout = FALSE)
 h <- holdout_dates(spec)
 held <- spec |>
   semi_join(rename(h, SiteYear = SiteYear), by = c("SiteYear", "Date")) |>
@@ -59,9 +67,9 @@ base <- read.csv("data/reconstruction_metaweb_holdout/pairs.csv") |>
   mutate(y = coalesce(y, 0L))
 stopifnot(!anyNA(base$za), !anyNA(base$zb))
 
-det_abund <- function(theta) {
+det_abund <- function(theta, za = base$za, zb = base$zb) {
   th <- theta |> filter(kept) |> slice_sample(n = n_draws)
-  lam <- outer(base$za, th$b1) + outer(base$zb, th$b2) +
+  lam <- outer(za, th$b1) + outer(zb, th$b2) +
     matrix(th$b0, nrow(base), nrow(th), byrow = TRUE)
   rowMeans(1 - exp(-exp(lam)))
 }
@@ -71,6 +79,60 @@ det_beta <- rowMeans(outer(base$n_detected, hyper$beta, `+`) /
                        outer(base$n_dates, hyper$alpha + hyper$beta, `+`))
 d_ab <- det_abund(read.csv("data/reconstruction_abundance_holdout/theta.csv"))
 d_mw <- det_abund(read.csv("data/reconstruction_metaweb_holdout/params.csv"))
+
+# abundance model with the floral surveys in the plant activity (ECO_FLORAL=1):
+# its own activities for the held-out dates, centred on its own training table
+fl_dir <- "data/reconstruction_abundance_floral_holdout"
+d_fl <- NULL
+if (file.exists(file.path(fl_dir, "theta.csv"))) {
+  act_fl <- function(what) {
+    read.csv(file.path("data/abundance_floral_holdout", sprintf("%s_activity.csv", what))) |>
+      filter(held_out) |>
+      select(site_year, species, activity)
+  }
+  dd_fl <- readRDS(file.path(fl_dir, "dyad_dates.rds"))
+  z_fl <- base |>
+    select(site_year, plant, pollinator) |>
+    left_join(rename(act_fl("bee"), pollinator = species, bee_act = activity),
+              by = c("site_year", "pollinator")) |>
+    left_join(rename(act_fl("plant"), plant = species, plant_act = activity),
+              by = c("site_year", "plant")) |>
+    mutate(za = log(bee_act) - mean(log(dd_fl$bee_act)),
+           zb = log(plant_act) - mean(log(dd_fl$plant_act)))
+  stopifnot(!anyNA(z_fl$za), !anyNA(z_fl$zb))
+  d_fl <- det_abund(read.csv(file.path(fl_dir, "theta.csv")), z_fl$za, z_fl$zb)
+}
+
+# date-effect model: detection averaged over the unknown effect of the date
+gh_normal <- function(n) {
+  J <- matrix(0, n, n)
+  off <- sqrt(seq_len(n - 1L))
+  J[cbind(seq_len(n - 1L), 2:n)] <- off
+  J[cbind(2:n, seq_len(n - 1L))] <- off
+  e <- eigen(J, symmetric = TRUE)
+  o <- order(e$values)
+  list(x = e$values[o], w = e$vectors[1L, o]^2)
+}
+date_dir <- "data/reconstruction_metaweb_date_holdout"
+d_dt <- NULL
+if (file.exists(file.path(date_dir, "params.csv"))) {
+  gh <- gh_normal(15L)
+  th <- read.csv(file.path(date_dir, "params.csv")) |> filter(kept) |> slice_sample(n = n_draws)
+  lin <- outer(base$za, th$b1) + outer(base$zb, th$b2) +
+    matrix(th$b0, nrow(base), nrow(th), byrow = TRUE)
+  d_dt <- Reduce(`+`, lapply(seq_along(gh$x), function(g) {
+    gh$w[g] * (1 - exp(-exp(lin + matrix(th$omega * gh$x[g], nrow(base), nrow(th), byrow = TRUE))))
+  }))
+  d_dt <- rowMeans(d_dt)
+}
+
+mb_dir <- "data/reconstruction_metaweb_beta_holdout"
+d_mb <- NULL
+if (file.exists(file.path(mb_dir, "params.csv"))) {
+  hb <- read.csv(file.path(mb_dir, "params.csv")) |> filter(kept) |> slice_sample(n = n_draws)
+  d_mb <- rowMeans(outer(base$n_detected, hb$beta, `+`) /
+                     outer(base$n_dates, hb$alpha + hb$beta, `+`))
+}
 
 prob_of <- function(dir) {
   read.csv(file.path(dir, "pairs.csv")) |>
@@ -103,14 +165,24 @@ preds <- bind_rows(
   mutate(base, model = "Recorded only", p_pre = NA_real_, p_link = as.numeric(n_detected > 0), p_det = d_ab),
   mutate(base, model = "Pooled Beta", p_link = prob_of("data/reconstruction_pooled_holdout"), p_det = det_beta),
   mutate(base, model = "Abundance", p_link = prob_of("data/reconstruction_abundance_holdout"), p_det = d_ab),
+  if (!is.null(d_fl)) mutate(base, model = "Abundance + floral", p_pre = NA_real_,
+                             p_link = prob_of(fl_dir), p_det = d_fl),
   mutate(base, model = "Metaweb", p_link = prob_of("data/reconstruction_metaweb_holdout"), p_det = d_mw),
   if (!is.null(pair_rec)) mutate(base, model = "Metaweb + pair", p_link = prob_of(pair_dir),
-                                 p_det = NA_real_, p_pre = pair_rec)
+                                 p_det = NA_real_, p_pre = pair_rec),
+  if (!is.null(d_mb)) mutate(base, model = "Metaweb Beta", p_pre = NA_real_,
+                             p_link = prob_of(mb_dir), p_det = d_mb),
+  if (!is.null(d_dt)) mutate(base, model = "Recorded only + date", p_pre = NA_real_,
+                             p_link = as.numeric(n_detected > 0), p_det = d_dt),
+  if (!is.null(d_dt)) mutate(base, model = "Metaweb + date", p_pre = NA_real_,
+                             p_link = prob_of(date_dir), p_det = d_dt)
 ) |>
   mutate(p_rec = coalesce(p_pre, p_link * p_det + (1 - p_link) * q),
          pair_class = if_else(n_detected > 0, "Recorded before", "Not recorded before"),
-         model = factor(model, levels = c("Recorded only", "Pooled Beta", "Abundance", "Metaweb",
-                                          "Metaweb + pair")))
+         model = factor(model, levels = c("Recorded only", "Recorded only + date", "Pooled Beta",
+                                          "Metaweb Beta", "Abundance", "Abundance + floral", "Metaweb",
+                                          "Metaweb + pair",
+                                          "Metaweb + date")))
 stopifnot(!anyNA(preds$p_rec))
 
 auc <- function(p, y) {

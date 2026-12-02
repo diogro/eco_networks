@@ -36,6 +36,7 @@ source("R/reconstruct_networks.R")   # nets_rgt, net_meta
 abund <- list(
   lq = log(1e-4),
   prior_sd = 2,
+  penalty = 0,           # subtracted from every dyad's log-likelihood ratio (R/reconstruct_penalty.R)
   init_theta = c(b0 = -2, b1 = 0.5, b2 = 0.5),
   init_sweeps = 20000L,
   burnin_iter = 20000L,
@@ -106,7 +107,7 @@ worker_init <- function(site_years, seed, theta, opts) {
     rb <- rowsum(row_loglik_nolink(rows$det, opts$lq), rows$dyad)[, 1]
     ra <- rowsum(row_loglik_link(theta, rows$za, rows$zb, rows$det), rows$dyad)[, 1]
     ids <- as.integer(names(ra))
-    st <- llr_block_state(g, cbind(dy$u, dy$v)[match(ids, dy$dyad), ], ra - rb,
+    st <- llr_block_state(g, cbind(dy$u, dy$v)[match(ids, dy$dyad), ], ra - rb - opts$penalty,
                           log_lik_const = sum(rb), type = "type", nested = TRUE)
     rec <- reconstruct_network(st, nsamples = 1L, burnin = opts$init_sweeps, thin = 1L)
     key_all <- paste(dy$u, dy$v)
@@ -129,7 +130,7 @@ worker_step <- function(theta, record) {
   for (n in seq_along(.W$nets)) {
     w <- .W$nets[[n]]
     ra <- rowsum(row_loglik_link(theta, w$rows$za, w$rows$zb, w$rows$det), w$rows$dyad)[, 1]
-    w$state <- set_dyad_llr(w$state, ra - w$rb)
+    w$state <- set_dyad_llr(w$state, ra - w$rb - o$penalty)
     ns <- if (record) o$record else 1L
     rec <- reconstruct_network(w$state, nsamples = ns, burnin = 0L,
                                thin = max(1L, o$sweeps %/% ns), init_sbm = FALSE)

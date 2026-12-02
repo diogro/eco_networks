@@ -14,5 +14,16 @@ data/abundance/
 data/reconstruction_abundance/
 data/reconstruction_metaweb/
 data/*_holdout/
+data/*_floral/
 data/holdout_check/
 data/reconstruction_metaweb_pair/
+data/reconstruction_metaweb_date/
+data/reconstruction_metaweb_beta/
+data/reconstruction_penalty_*/
+reports/*.html
+# unpublished lab data
+data/*.RData
+data/specimens-complete.csv
+data/independent/
+data/_before_merge/
+run_all.log

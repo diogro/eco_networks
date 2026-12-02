@@ -11,6 +11,8 @@
 #   ECO_HOLDOUT=1 Rscript R/reconstruct_pooled.R chain <k>     (etc.)
 #   Rscript R/holdout_check.R
 
+source("R/plant_names.R")
+
 holdout_on <- function() identical(Sys.getenv("ECO_HOLDOUT"), "1")
 
 # site-year x date pairs held out (computed from the full specimen table)
@@ -28,16 +30,23 @@ holdout_dates <- function(spec, min_dates = 4L, seed = 20261204L) {
   out
 }
 
-# the specimen table the models see: full, or without the held-out dates
-load_spec <- function() {
+# the specimen table the models see, with plant synonyms merged
+# (R/plant_names.R): full, or without the held-out dates
+load_spec <- function(holdout = holdout_on()) {
   e <- new.env()
   load("data/spec.Rdata", envir = e)
   spec <- e$spec
-  if (holdout_on()) {
+  spec$PlantGenusSpecies <- canon_plant(spec$PlantGenusSpecies)
+  if (holdout) {
     h <- holdout_dates(spec)
     spec <- spec[!paste(spec$SiteYear, spec$Date) %in% paste(h$SiteYear, h$Date), ]
   }
   spec
 }
 
-out_path <- function(dir) if (holdout_on()) paste0(dir, "_holdout") else dir
+# With ECO_FLORAL=1 the plant activity model also uses the floral quadrat
+# surveys (R/abundance.R), and every script reads and writes "<dir>_floral",
+# so the fits without the surveys stay in place.
+floral_on <- function() identical(Sys.getenv("ECO_FLORAL"), "1")
+
+out_path <- function(dir) paste0(dir, if (floral_on()) "_floral", if (holdout_on()) "_holdout")

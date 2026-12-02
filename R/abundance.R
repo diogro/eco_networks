@@ -15,6 +15,15 @@
 #   count ~ doy + doy^2 + (1 + doy + doy^2 | species)   seasonal activity
 #         + (1 | site_year) + (1 | species:site) + (1 | species:site_year)
 #         + (1 | observation)                          overdispersion
+# With ECO_FLORAL=1 the plant model also has the floral quadrat survey of the
+#   date (data/independent/, from R/independent_abundance.R) as fixed effects:
+#     fl_in    the plant was flowering in at least one quadrat
+#     fl_lq    log(number of quadrats in flower), 0 if none
+#     fl_none  no survey for the date
+#   The baseline is a surveyed date with the plant in no quadrat. The number
+#   of quadrats laid changed between years and is not recorded; the site-year
+#   effect absorbs it. The survey is independent of the netting, so held-out
+#   dates keep theirs. Output goes to data/abundance_floral/.
 # Activity = expected count on a date leaving out the observation-level
 # effect (its variance enters as exp(sigma^2 / 2)), so it is a shrunk
 # estimate rather than the raw count. (A negative binomial GAMM in mgcv did
@@ -33,7 +42,7 @@ suppressPackageStartupMessages({
 })
 
 source("R/holdout.R")
-load("data/spec.Rdata")              # spec: all dates, for prediction
+spec <- load_spec(holdout = FALSE)   # spec: all dates, for prediction
 spec_fit <- load_spec()              # without held-out dates if ECO_HOLDOUT=1
 
 dates <- spec |>
@@ -59,12 +68,29 @@ pool_counts <- function(sp_col) {
            count = if_else(held_out, NA_integer_, count))
 }
 
-fit_activity <- function(d) {
+# floral survey of each plant x date: fl_in, fl_lq, fl_none (see the header)
+add_floral <- function(d) {
+  sd <- read.csv("data/independent/site_dates.csv") |>
+    select(site_year = SiteYear, Date, syd = syd.veg, has_veg)
+  fl <- read.csv("data/independent/floral_cover.csv") |> select(syd, species = plant, quads)
+  d |>
+    mutate(sp_chr = as.character(species)) |>
+    left_join(sd, by = c("site_year", "Date")) |>
+    left_join(fl, by = c("syd", "sp_chr" = "species")) |>
+    mutate(quads = if_else(has_veg, coalesce(quads, 0L), NA_integer_),
+           fl_none = as.integer(!has_veg),
+           fl_in = as.integer(has_veg & quads > 0),
+           fl_lq = if_else(fl_in == 1L, log(quads), 0)) |>
+    select(-sp_chr, -syd, -has_veg)
+}
+
+fit_activity <- function(d, floral = FALSE) {
   d$obs <- factor(seq_len(nrow(d)))
   d$doy_s2 <- d$doy_s^2
-  glmer(count ~ doy_s + doy_s2 + (1 + doy_s + doy_s2 | species) +
-          (1 | site_year) + (1 | sp_site) + (1 | sp_site_year) + (1 | obs),
-        family = poisson, data = d, nAGQ = 0,
+  f <- count ~ doy_s + doy_s2 + (1 + doy_s + doy_s2 | species) +
+    (1 | site_year) + (1 | sp_site) + (1 | sp_site_year) + (1 | obs)
+  if (floral) f <- update(f, . ~ . + fl_in + fl_lq + fl_none)
+  glmer(f, family = poisson, data = d, nAGQ = 0,
         control = glmerControl(optimizer = "bobyqa", calc.derivs = FALSE))
 }
 
@@ -97,9 +123,12 @@ if (sys.nframe() == 0L) {
   for (what in c("bee", "plant")) {
     t0 <- Sys.time()
     d <- pool_counts(if (what == "bee") "GenusSpecies" else "PlantGenusSpecies")
-    fit <- fit_activity(d[!d$held_out, ])
+    floral <- what == "plant" && floral_on()
+    if (floral) d <- add_floral(d)
+    fit <- fit_activity(d[!d$held_out, ], floral)
     d$activity <- predict_activity(fit, d)
-    write.csv(select(d, site_year, site, Date, doy, species, count, activity, held_out),
+    if (floral) print(round(coef(summary(fit)), 3))
+    write.csv(select(d, site_year, site, Date, doy, species, count, activity, held_out, any_of("quads")),
               file.path(out_dir, sprintf("%s_activity.csv", what)), row.names = FALSE)
     fits[[what]] <- summarise_fit(fit, d[!d$held_out, ])
     tot <- fits[[what]]$totals

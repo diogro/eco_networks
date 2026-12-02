@@ -43,7 +43,8 @@ status_labels <- c(maturing = "assembling", mature = "mature",
 source("R/holdout.R")
 spec <- load_spec()   # without the held-out dates if ECO_HOLDOUT=1
 load("data/all_networks_years_2020.Rdata")   # nets (published weights)
-published_nets <- nets
+# plant synonyms merged as in the specimen table (R/plant_names.R)
+published_nets <- lapply(nets, function(m) rowsum(m, canon_plant(rownames(m))))
 rm(nets)
 
 spec <- spec |>
