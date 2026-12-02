@@ -38,7 +38,7 @@ without proper bipartite support.
 
 Run every script from the repo root. The report is built around four
 models, each adding one thing to the one before; the other fits are
-variants kept for its section 10.
+variants kept for its section 9.
 
 | Step | Script | Output | Time per chain |
 |---|---|---|---|
@@ -109,7 +109,7 @@ Shared across models:
    n ~ Poisson(q). Outputs the local rate E[A λ̄] (expected specimens per
    sampling date) and the metaweb strength E[exp(τη) | M = 1].
 
-Variants (report section 10): 3a is model 3 with bloom presence (the plant
+Variants (report section 9): 3a is model 3 with bloom presence (the plant
 was in at least one quadrat of the date's floral survey, plus a "no survey"
 term) in the plant activity; 3b drops the metaweb and co-occurrence (one
 SBM per site-year); 3c is model 4 fitted to recorded / not recorded; 3d
@@ -144,7 +144,7 @@ on the other dates and cannot be predicted by any of the models.
 The observed network (recorded pairs as the only links, model 3's
 detection) scores −1.402 given the species (−0.223 unconditionally).
 Paired differences in log score with site-year bootstrap intervals are in
-the variants table of the report (section 10).
+the variants table of the report (section 9).
 
 What has been learned:
 - **The old over-prediction was a species problem.** Unconditionally every
@@ -224,13 +224,15 @@ What has been learned:
   `git push git@github.com:diogro/eco_networks.git latent-networks`.
   rgraphtool's `origin` is already SSH.
 - **Report conventions.**
-  - The report reads linearly: summary, data, one section per model in
-    order (with the activity models before model 3), cross-model checks,
-    variants, assembly, open problems, one Reproducing section. It shows
-    four models; a fit that does not join the main line goes in the
-    variants section (10) as a row of its table and one bullet. A new main
-    model goes in at its place, and the summary and the roadmap table
-    (section 2) are updated with it.
+  - The report follows the structure of `reports/model_explainer.Rmd`:
+    summary, data (1), the common skeleton (2), one section per model in
+    order (3–6, with the activity models as step 5.1 of model 3), the
+    cross-model checks (7 sampling effort, 8 held-out dates), variants (9,
+    including the floral survey), assembly (10), open problems (11) and
+    one Reproducing section (12). A fit that does not join the main line
+    goes in the variants section as a row of its table and one bullet. A
+    new main model goes in at its place in both documents, and the summary
+    and the model table of section 2 are updated with it.
   - Colours per model are in `pal_model`, and the held-out labels of the
     four models in `ho_lab` (both in the `packages` chunk). Model 4's
     brown was chosen with the dataviz palette validator: no fourth
