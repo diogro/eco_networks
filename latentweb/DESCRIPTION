@@ -1,0 +1,18 @@
+Package: latentweb
+Title: Latent Plant-Pollinator Networks from Repeated Visitation Records
+Version: 0.0.1
+Authors@R: person("Diogo", "Melo", role = c("aut", "cre"), email = "damelo@ib.usp.br")
+Description: Infers the latent interaction networks behind incomplete
+    plant-pollinator visitation records collected on repeated sampling dates
+    in several networks (e.g. site-years). A shared metaweb with a nested
+    stochastic block model prior, co-occurrence from seasonal activity, and
+    detection models from a pooled Beta to pair-level interaction rates fitted
+    to specimen counts are combined from a few building blocks.
+License: LGPL (>= 3)
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Depends: R (>= 4.1)
+Imports: rgraphtool (>= 0.8.0), lme4, parallel, stats, utils
+Suggests: testthat (>= 3.0.0)
+Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.1
