@@ -897,10 +897,94 @@ p_rec + p_inf + plot_layout(guides = "collect") +
   theme(legend.position = "right")
 ```
 
+# Model 5: a weighted metaweb (experimental)
+
+Model 4 lets the block model decide which pairs can interact, and then draws the strength of every pair from one normal distribution, whatever the groups of its two species.
+However, strong interactions may cluster as links do, e.g. a group of generalist bees may visit a group of abundant plants both widely and in numbers.
+Model 5 moves the strength into the metaweb, so that the block model is a prior on how strongly two species interact as well as on whether they do.
+It is an alternative to model 4 and not a fifth nested step, and it is still experimental.
+
+Each species pair has a whole-number weight $w_{ij} \ge 0$, shared by all site-years.
+A weight of zero means that the two species cannot interact, so the metaweb link of the earlier models is $M_{ij} = 1$ whenever $w_{ij} > 0$.
+The weight takes the place of the pair strength $\tau\,\eta_{ij}$ in the rate.
+
+$$
+\begin{aligned}
+n_{kijt} \mid A_{kij} = 1 &\sim \text{NegBin}\big(\text{mean } \lambda_{kijt},\ \text{shape } \phi\big)\\
+\log \lambda_{kijt} &= b_0 + b_1\, z(\log \text{bee activity}_{jt}) + b_2\, z(\log \text{plant activity}_{it}) + \log w_{ij}\\
+w &\sim \text{nested block model for weighted networks} && \text{(shared by all site-years)}\\
+n_{kijt} \mid A_{kij} = 0 &\sim \text{Poisson}(q) .
+\end{aligned}
+$$
+
+Here $b_0$ is the log rate of a link of weight one at average activity, and a link of weight $w$ yields $w$ times as many specimens.
+Co-occurrence, density and the negative binomial counts are those of model 4.
+
+The block model for weighted networks treats a weight $w_{ij}$ as that many parallel links between the two species.
+Pairs of groups then differ in how many links they hold and not only in whether they hold any, and the expected weight of a pair depends on the groups of its two species and on how connected each species is.
+A pair in two strongly connected groups is expected to be a strong link before any of its records are seen, and a pair in two weakly connected groups is expected to be absent or weak.
+
+```{r fig-m5-prior, fig.height = 3.8, fig.width = 10}
+col_m5 <- c(`Model 4` = pal_model[[4]], Weak = "#84b9f3", Strong = "#0e3d7e")
+p_m4s <- tibble(mult = exp(seq(log(0.05), log(20), length.out = 300)),
+                d = dnorm(log(mult) / m4[["tau"]]) / m4[["tau"]]) |>
+  ggplot(aes(mult, d)) + geom_area(fill = "#eaf2fc") + geom_line(colour = col_m5[["Model 4"]], linewidth = 1) +
+  scale_x_log10(breaks = c(0.1, 0.3, 1, 3, 10)) +
+  labs(x = "Rate multiplier of a link, exp(τη)", y = "Density",
+       title = "Model 4: one distribution of strengths",
+       subtitle = "The same for every pair that can interact")
+p_m5s <- expand_grid(w = 0:10, groups = c("Weakly connected groups (mean weight 0.3)",
+                                          "Strongly connected groups (mean weight 4)")) |>
+  mutate(p = dpois(w, if_else(grepl("^Weak", groups), 0.3, 4)),
+         groups = factor(groups, levels = unique(groups))) |>
+  ggplot(aes(w, p, fill = groups)) + geom_col(width = 0.75) + facet_wrap(~groups) +
+  scale_fill_manual(values = unname(col_m5[c("Weak", "Strong")]), guide = "none") +
+  scale_x_continuous(breaks = seq(0, 10, 2)) +
+  labs(x = "Weight of the pair, w (0: cannot interact)", y = "Probability",
+       title = "Model 5: the groups set the expected weight",
+       subtitle = "Illustration with Poisson weights, where a weight of zero is the absence of a link")
+p_m4s + p_m5s + plot_layout(widths = c(1, 1.6))
+```
+
+Model 5 needs no sum over nodes.
+For every pair we compute the log-likelihood of its counts at each weight from 0 to 30, with the local links summed out, and rgraphtool samples the weights directly (its `latent_poisson_block_state()`, an extension of Peixoto's latent multigraph model that scores every change of weight against the data).
+
+```{r fig-m5-dag, fig.height = 6.8, fig.width = 10}
+m5_nodes <- tribble(
+  ~id, ~x, ~y, ~label, ~kind, ~desc,
+  "g", 0.4, 3.6, "g", "latent", "block-model group of every species, shared by all site-years",
+  "w", 2.0, 3.6, "w[ij]", "latent", "weight of the metaweb link of plant i and bee j, a whole number, 0 if they cannot interact",
+  "r1", 1.2, 3.0, "r[1]", "param", "effect of log overlap on the logit chance that a metaweb link is realised",
+  "ms", 0.4, 2.3, "mu*','~sigma", "param", "mean and standard deviation of the site-year densities u",
+  "b", 1.2, 0.5, "b*','~phi", "param", "b = (b0, b1, b2) of the log rate, with b0 the log rate of a link of weight one, and the negative binomial shape φ",
+  "u", 3.4, 2.85, "u[k]", "latent", "logit density of site-year k, i.e. how likely a metaweb link is realised there",
+  "A", 4.8, 3.6, "A[kij]", "latent", "latent link, 1 if plant i and bee j interact in site-year k",
+  "O", 6.3, 2.15, "O[kij]", "input", "overlap of the seasonal activity of i and j in site-year k (Bhattacharyya coefficient)",
+  "n", 4.8, 0.7, "n[kijt]", "observed", "number of specimens of the pair netted on sampling date t",
+  "a", 7.8, 0.7, "a[it]*','~a[jt]", "input", "activity of plant i and of bee j on date t, from the activity model")
+m5_edges <- tribble(~from, ~to, "g", "w", "w", "A", "ms", "u", "u", "A", "r1", "A", "O", "A",
+                    "A", "n", "b", "n", "a", "n", "a", "O", "w", "n")
+dag_keyed(m5_nodes, m5_edges, m3_bands, title = "Model 5",
+          subtitle = "Model 4 with the pair strength as the weight of the metaweb link, under the block model")
+```
+
+### Limitations
+
+A weight cannot fall below one, so the weakest link the model can describe has rate $e^{b_0}$ at average activity.
+A pair that interacts more weakly than that is read as a pair that cannot interact and whose records are false, where model 4 gives it a small strength.
+The steps between small weights are also coarse, because a weight of two doubles the rate of a weight of one.
+In a full-length fit (4 chains, 20,000 warm-up and 20,000 kept iterations each) the chains agree and model 5 reproduces model 4's visitation rates closely, with a correlation of 0.97 between the log rates of the 11,462 local pairs.
+Model 5 predicts held-out records slightly worse than model 4.
+With one sampling date held out per site-year, the mean log score over the 552 pair-dates in which both species were caught is −0.531 for model 5 and −0.521 for model 4, a difference of −0.010 with a standard error of 0.005.
+The coarse steps therefore cost a little predictive accuracy on these data, and the group-dependent strengths do not make up for it.
+The weights of unrecorded pairs also reach the cap of 30 in most iterations, so the cap is part of the prior for pairs with little data.
+We therefore keep model 4 as the model for the results, and model 5 stays in latentweb as an experimental alternative.
+
 # Fitting: one sampler for all four
 
 We fit every model with the same kind of blocked Gibbs sampler, in which each block of unknowns is updated given the current values of the others and the cycle repeats tens of thousands of times.
 rgraphtool updates the metaweb (or, in model 1, each site-year's network) from the log-likelihood ratios, and the remaining blocks are small enough to update in R.
+In model 5 the first block updates the weights of the metaweb, and the pair strengths need no update of their own.
 
 ```{r fig-sampler, fig.height = 4.6, fig.width = 8}
 st <- tibble(i = 1:4, ang = pi / 2 - (i - 1) * pi / 2,
@@ -930,6 +1014,8 @@ The link probabilities we report average the closed-form link probabilities over
 # Recap: four nested models
 
 Each model keeps everything of the one before and adds one assumption.
+Model 5 stands beside model 4: it changes where the pair strength comes from, the block model in place of one normal distribution, and keeps everything else.
+Model 4 is the one we use, because model 5 predicts held-out records slightly worse and takes about twice as long to fit.
 
 | | 1. Pooled Beta | 2. Metaweb | 3. Metaweb + abundance | 4. Interaction rates |
 |---|:-:|:-:|:-:|:-:|
