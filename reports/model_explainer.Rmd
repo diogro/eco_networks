@@ -173,6 +173,50 @@ dag_key <- function() {
              hjust = 0, size = 3.4, colour = ink_2) +
     expand_limits(x = c(-0.5, 3.6), y = c(-0.5, 3.5))
 }
+# symbol key: every node of a diagram with its glyph, symbol and meaning (column desc),
+# in two columns, ordered unknowns, data, fixed inputs, parameters
+# x runs 0-2 (two columns) and y in lines of text, so the panel has no fixed aspect,
+# glyphs are grid circles of absolute size, and key_height() gives its height in inches
+dag_key_rows <- function(nodes, wrap = 50) {
+  nodes |>
+    mutate(kind = factor(kind, c("latent", "observed", "input", "param"))) |>
+    arrange(kind) |>
+    mutate(txt = vapply(desc, function(s) paste(strwrap(s, wrap), collapse = "\n"), ""),
+           h = lengths(strsplit(txt, "\n", fixed = TRUE)) + 0.8,
+           col = if_else(row_number() <= ceiling(n() / 2), 0, 1)) |>
+    group_by(col) |> mutate(y = -(cumsum(h) - h / 2)) |> ungroup() |>
+    mutate(x = col)
+}
+key_height <- function(nodes) {
+  k <- dag_key_rows(nodes)
+  max(tapply(k$h, k$col, sum)) * 0.16
+}
+dag_symbols <- function(nodes) {
+  k <- dag_key_rows(nodes)
+  glyph <- function(kind) {
+    if (kind == "param") return(grid::pointsGrob(0.5, 0.5, pch = 16, size = unit(2.2, "mm"),
+                                                 gp = grid::gpar(col = ink)))
+    grid::circleGrob(r = unit(1.9, "mm"),
+                     gp = grid::gpar(col = ink, lwd = 1, lty = if (kind == "input") "22" else "solid",
+                                     fill = if (kind == "observed") "#d9d9d9" else "white"))
+  }
+  p <- ggplot(k)
+  for (r in seq_len(nrow(k)))
+    p <- p + annotation_custom(glyph(as.character(k$kind[r])),
+                               xmin = k$x[r] + 0.02, xmax = k$x[r] + 0.02, ymin = k$y[r], ymax = k$y[r])
+  p +
+    geom_text(aes(x + 0.06, y, label = label), parse = TRUE, hjust = 0, size = 3.6, colour = ink) +
+    geom_text(aes(x + 0.2, y, label = txt), hjust = 0, size = 3.2, lineheight = 0.95, colour = ink_2) +
+    scale_x_continuous(limits = c(0, 2), expand = c(0, 0)) +
+    scale_y_continuous(limits = c(min(k$y - k$h / 2), 0), expand = c(0, 0)) +
+    coord_cartesian(clip = "off") +
+    theme_void()
+}
+# a diagram with its symbol key below
+dag_keyed <- function(nodes, edges, bands = NULL, title = NULL, subtitle = NULL) {
+  draw_dag(nodes, edges, bands, title, subtitle) / dag_symbols(nodes) +
+    plot_layout(heights = unit(c(1, key_height(nodes)), c("null", "in")))
+}
 band_shared <- "#eaf2fc"; band_local <- "#f4f4f4"
 ```
 
@@ -190,7 +234,7 @@ m4 <- med_of("data/reconstruction_metaweb_count/params.csv")
 q <- 1e-4
 ```
 
-# The problem
+# Measuring plant-pollinator networks with incomplete sampling
 
 A plant–pollinator network records which bees visit which plants.
 In the hedgerow study we build it from netting, because on each sampling date one person walks a transect for an hour and nets every bee seen on a flower, and every specimen becomes a record of one plant × bee pair.
@@ -259,25 +303,26 @@ p_a + p_b
 We want the **latent network**, i.e. the network we would record with unlimited sampling, inferred from the records we have and with a posterior probability for every pair.
 The four models below build that inference in steps, and each adds one assumption to the one before.
 
-# The common skeleton
+# Four nested models with a shared structure
 
 All four models share three layers.
 
-1. **A latent network.** For site-year *k*, $A_{kij} = 1$ if plant *i* and bee *j* interact there and $A_{kij} = 0$ otherwise.
+1. **A latent network.** For site-year $k$, $A_{kij} = 1$ if plant $i$ and bee $j$ interact there and $A_{kij} = 0$ otherwise.
    This is the unknown we infer.
 2. **A prior on networks.** Before any records are seen, some networks are more plausible than others.
    We use a *nested stochastic block model* (SBM), in which species fall into groups and the probability of a link depends on the groups of its two species.
 3. **A measurement model.** It gives the probability of the records on each sampling date, both for a real link and for a pair that does not interact.
 
-Bayes' rule combines them,
+The probability of a latent network given the records is then:
 
 $$
-P(A \mid \text{records}) \;\propto\; P(\text{records} \mid A)\; P(A).
+P(A \mid \text{records}) \propto P(\text{records} \mid A)\; P(A).
 $$
 
 The measurement model factorises over pairs and dates.
-For a pair that does not interact we allow a false-positive rate of $q = 10^{-4}$ per date, because a bee netted on a flower is direct evidence and a false record needs a misidentification.
-Everything the records say about one pair then reduces to one number, its **log-likelihood ratio**
+For a pair that does not interact we fix a (small) false-positive rate of $q = 10^{-4}$ per date, because a bee netted on a flower is direct evidence and a false record needs a (presumed rare) misidentification. 
+This false-positive rate is hard to estimate, so we fix it at a plausibly low value and let the models learn the true-positive rate from the data.
+Everything the records say about one pair then reduces to the log-likelihood ratio:
 
 $$
 \ell_{kij} = \log \frac{P(\text{records of } ij \mid A_{kij} = 1)}{P(\text{records of } ij \mid A_{kij} = 0)} .
@@ -285,25 +330,26 @@ $$
 
 A single record adds about $-\log q \approx 9$ to $\ell$, so a pair recorded even once is a link with near certainty.
 A pair never recorded has a negative $\ell$, and the more chances it had to be recorded, the more negative it is.
-The four models differ only in **how they compute $\ell$** and in **what they share across site-years**.
+The four models differ only in how they compute $\ell$ and in what they share across site-years.
 The block model and its sampler, from the [rgraphtool](https://github.com/diogro/rgraphtool) package (after Peixoto 2018, *Phys. Rev. X* 8:041011), take the $\ell$ values as input.
 
-```{r fig-skeleton, fig.height = 3.6, fig.width = 9}
+```{r fig-skeleton, fig.height = 5, fig.width = 9}
 sk_nodes <- tribble(
-  ~id, ~x, ~y, ~label, ~kind,
-  "g", 0, 2.4, "g[k]", "latent",
-  "A", 1.6, 2.4, "A[kij]", "latent",
-  "x", 3.2, 2.4, "x[kijt]", "observed",
-  "q", 3.2, 3.8, "q", "param",
-  "d", 1.6, 3.8, "'detection'", "param")
+  ~id, ~x, ~y, ~label, ~kind, ~desc,
+  "g", 0, 2.4, "g[k]", "latent", "block-model group of every species in site-year k",
+  "A", 1.6, 2.4, "A[kij]", "latent", "latent link, 1 if plant i and bee j interact in site-year k",
+  "x", 3.2, 2.4, "x[kijt]", "observed", "1 if the pair was recorded on sampling date t",
+  "q", 3.2, 3.8, "q", "param", "chance of a false record on a date for a pair that does not interact (fixed at 0.0001)",
+  "d", 1.6, 3.8, "d[kijt]", "param", "chance of recording a real link on date t, which each model specifies differently")
 sk_edges <- tribble(~from, ~to, "g", "A", "A", "x", "q", "x", "d", "x")
 p_dag <- draw_dag(sk_nodes, sk_edges, title = "How records arise",
                   subtitle = "groups → latent links → records on each date")
-p_dag + dag_key() + plot_layout(widths = c(2.2, 1))
+(p_dag + dag_key() + plot_layout(widths = c(2.2, 1))) / dag_symbols(sk_nodes) +
+  plot_layout(heights = unit(c(1, key_height(sk_nodes)), c("null", "in")))
 ```
 
 In the diagrams, white circles are unknowns that the model infers, grey circles are data, dashed circles are quantities estimated beforehand and held fixed, and dots are parameters.
-$g_k$ is the group membership of every species in site-year $k$, $A_{kij}$ is the latent link, and $x_{kijt}$ indicates whether the pair was recorded on date $t$.
+The key under each diagram defines every symbol in it.
 
 ## The block-model prior
 
@@ -384,7 +430,7 @@ p_mat / p_meso + plot_layout(heights = c(1.25, 1))
 
 # Model 1: pooled Beta detection
 
-**Idea.** A real link is missed on a given date with some probability.
+A real link is missed on a given date with some probability.
 Pairs differ in that probability for reasons we do not model, so we let it vary across pairs according to a distribution learned from all site-years at once.
 
 For a pair recorded on $x$ of the $n_k$ dates of site-year $k$,
@@ -400,21 +446,21 @@ $$
 We integrate $p_{kij}$ out, so a real link is recorded on $x$ dates with a Beta-binomial probability.
 $\alpha$ and $\beta$ are shared by all 129 site-years, and each site-year has its own latent network and block model.
 
-```{r fig-m1-dag, fig.height = 3.8, fig.width = 9}
+```{r fig-m1-dag, fig.height = 4.8, fig.width = 9}
 m1_nodes <- tribble(
-  ~id, ~x, ~y, ~label, ~kind,
-  "ab", 0.4, 1.1, "alpha*','~beta", "param",
-  "p", 2.2, 1.1, "p[kij]", "latent",
-  "g", 2.2, 3.0, "g[k]", "latent",
-  "A", 3.8, 3.0, "A[kij]", "latent",
-  "x", 3.8, 1.1, "x[kij]", "observed")
+  ~id, ~x, ~y, ~label, ~kind, ~desc,
+  "ab", 0.4, 1.1, "alpha*','~beta", "param", "shape parameters of the Beta distribution of p, shared by all site-years",
+  "p", 2.2, 1.1, "p[kij]", "latent", "chance that a real link of plant i and bee j is missed on a date of site-year k",
+  "g", 2.2, 3.0, "g[k]", "latent", "block-model group of every species in site-year k",
+  "A", 3.8, 3.0, "A[kij]", "latent", "latent link, 1 if plant i and bee j interact in site-year k",
+  "x", 3.8, 1.1, "x[kij]", "observed", "number of the site-year's dates on which the pair was recorded")
 m1_edges <- tribble(~from, ~to, "ab", "p", "p", "x", "g", "A", "A", "x")
 m1_bands <- tribble(
   ~xmin, ~xmax, ~ymin, ~ymax, ~label, ~fill,
   -0.3, 1.1, 0.2, 3.9, "shared", band_shared,
   1.3, 4.6, 0.2, 3.9, "one per site-year", band_local)
-draw_dag(m1_nodes, m1_edges, m1_bands, title = "Model 1",
-         subtitle = "Each site-year has its own network, and only the detection distribution is shared")
+dag_keyed(m1_nodes, m1_edges, m1_bands, title = "Model 1",
+          subtitle = "Each site-year has its own network, and only the detection distribution is shared")
 ```
 
 The fitted Beta distribution puts the per-date chance of recording a real link at low values, and a typical link is recorded on about `r sprintf("%.0f%%", 100 * m1[["beta"]] / (m1[["alpha"]] + m1[["beta"]]))` of dates.
@@ -444,12 +490,14 @@ p_never <- ggplot(never, aes(n, post, colour = prior)) +
 p_beta + p_never
 ```
 
-**What model 1 leaves out.** Each site-year is analysed on its own, so a pair recorded at one hedgerow tells the model nothing about the same two species at another.
+### Limitations
+
+Each site-year is analysed on its own, so a pair recorded at one hedgerow tells the model nothing about the same two species at another.
 Every pair also has the same distribution of missed rates, whatever the abundance of its two species on the day.
 
 # Model 2: a shared metaweb
 
-**Idea.** Whether two species *can* interact depends on morphology, flower type and preferences, which do not change between hedgerows.
+Whether two species can interact depends on morphology, flower type and preferences, which do not change between hedgerows.
 We therefore assume one network of possible interactions over all species, the **metaweb** $M$, and let each site-year realise part of it among the species present.
 
 $$
@@ -461,7 +509,7 @@ x_{kij} \mid A_{kij} &\quad \text{as model 1.}
 \end{aligned}
 $$
 
-The block model now sits on the metaweb rather than on each site-year, and $u_k$, the logit density of site-year $k$, lets site-years differ in how much of the metaweb they realise.
+The block model now applies to the metaweb rather than on each site-year, and $u_k$, the logit density of site-year $k$, lets site-years differ in how much of the metaweb they realise.
 
 ```{r fig-m2-toy, fig.height = 4.6, fig.width = 10}
 mw_plants <- paste0("P", 1:6); mw_bees <- paste0("B", 1:7)
@@ -489,8 +537,8 @@ p_sy <- lapply(names(sy), function(s) {
   theme(legend.position = "bottom")
 ```
 
-- **Evidence travels between site-years.** In the toy example, P2–B5 was recorded in site-year 2, so it is a metaweb link, and its absence from the records of site-year 1 reads as a likely miss rather than as a non-interaction.
-- **Repeated absence accumulates.** A pair that co-occurs in many site-years and is never recorded becomes unlikely to be in the metaweb, and it is then ruled out in every site-year at once.
+- In this model, site-years learn from each other. In the toy example, P2–B5 was recorded in site-year 2, so it is a metaweb link, and its absence from the records of site-year 1 reads as a likely miss rather than as a non-interaction.
+- Repeated absence accumulates and serve to rule out interactions. A pair that co-occurs in many site-years and is never recorded becomes unlikely to be in the metaweb, and it is then ruled out in every site-year at once.
 
 The local links can be summed out, so the metaweb sees one log-likelihood ratio per pair, collected over every site-year where both species occur,
 
@@ -501,23 +549,23 @@ $$
 Each site-year in which the pair had a good chance and was not recorded adds a negative term.
 rgraphtool's `llr_block_state()` takes these ratios directly as the measurement model of $M$.
 
-```{r fig-m2-dag, fig.height = 3.8, fig.width = 9.5}
+```{r fig-m2-dag, fig.height = 5.4, fig.width = 9.5}
 m2_nodes <- tribble(
-  ~id, ~x, ~y, ~label, ~kind,
-  "g", 0.4, 3.0, "g", "latent",
-  "M", 2.0, 3.0, "M[ij]", "latent",
-  "ab", 0.4, 1.1, "alpha*','~beta", "param",
-  "ms", 2.0, 2.0, "mu*','~sigma", "param",
-  "u", 3.8, 2.0, "u[k]", "latent",
-  "A", 5.2, 3.0, "A[kij]", "latent",
-  "x", 5.2, 1.1, "x[kij]", "observed")
+  ~id, ~x, ~y, ~label, ~kind, ~desc,
+  "g", 0.4, 3.0, "g", "latent", "block-model group of every species, shared by all site-years",
+  "M", 2.0, 3.0, "M[ij]", "latent", "metaweb link, 1 if plant i and bee j can interact at all",
+  "ab", 0.4, 1.1, "alpha*','~beta", "param", "Beta shape parameters of the chance of missing a real link on a date, as in model 1",
+  "ms", 2.0, 2.0, "mu*','~sigma", "param", "mean and standard deviation of the site-year densities u",
+  "u", 3.8, 2.0, "u[k]", "latent", "logit density of site-year k, i.e. how likely a metaweb link is realised there",
+  "A", 5.2, 3.0, "A[kij]", "latent", "latent link, 1 if plant i and bee j interact in site-year k",
+  "x", 5.2, 1.1, "x[kij]", "observed", "number of the site-year's dates on which the pair was recorded")
 m2_edges <- tribble(~from, ~to, "g", "M", "M", "A", "ms", "u", "u", "A", "A", "x", "ab", "x")
 m2_bands <- tribble(
   ~xmin, ~xmax, ~ymin, ~ymax, ~label, ~fill,
   -0.3, 2.7, 0.2, 3.9, "shared", band_shared,
   2.9, 6.0, 0.2, 3.9, "one per site-year", band_local)
-draw_dag(m2_nodes, m2_edges, m2_bands, title = "Model 2",
-         subtitle = "The block model and the metaweb are shared, while site-years differ in density")
+dag_keyed(m2_nodes, m2_edges, m2_bands, title = "Model 2",
+          subtitle = "The block model and the metaweb are shared, while site-years differ in density")
 ```
 
 In the data, the metaweb probability of a never-recorded pair falls with the number of site-years in which its two species co-occur.
@@ -540,17 +588,19 @@ ggplot(mw_real, aes(shared, prob, colour = Model, group = Model)) +
        subtitle = "Pairs never recorded in any site-year")
 ```
 
-**What model 2 leaves out.** Detection is still the same on every date.
+### Limitations
+
+Detection is still the same on every date.
 However, a bee that is not flying on a date cannot be netted, and a plant out of flower receives no visits, so some dates are good chances to record a pair and others are not.
 
 # Model 3: metaweb and abundance-driven detection
 
-**Idea.** The chance of recording a real link on a date depends on how active the two species are that day, and two species whose active seasons never overlap cannot interact, whatever the metaweb allows.
+The chance of recording a real link on a date depends on how active the two species are that day, and two species whose active seasons never overlap cannot interact, whatever the metaweb allows.
 
 ## Step 1: activity of every species on every date
 
 Before fitting the network model, we estimate an **activity** for every species on every sampling date from the netting counts.
-For a bee it is the number of its specimens netted on the date, on all plants, and for a plant it is the number of bees netted on it, i.e. the visits it received.
+For a bee it is the number of its specimens netted on the date, on all plants, and for a plant it is the number of bees netted on it, i.e. the visits it received. We also used the survey plant abundance data, but it did no better than the netting counts. The plant term here serves almost exclusively to rule out links on dates when the plant was not in flower, and a presence/absence indicator provided the same information.
 We smooth both with the same Poisson-lognormal mixed model, so each species gets a seasonal curve that borrows strength across sites and years,
 
 $$
@@ -688,37 +738,40 @@ p_det <- ggplot(season, aes(doy, d)) +
 p_act / p_det + plot_layout(heights = c(1, 1))
 ```
 
-```{r fig-m3-dag, fig.height = 4.6, fig.width = 10}
+```{r fig-m3-dag, fig.height = 6.6, fig.width = 10}
 m3_nodes <- tribble(
-  ~id, ~x, ~y, ~label, ~kind,
-  "g", 0.4, 3.6, "g", "latent",
-  "M", 2.0, 3.6, "M[ij]", "latent",
-  "r1", 1.2, 2.75, "r[1]", "param",
-  "ms", 0.4, 2.0, "mu*','~sigma", "param",
-  "b", 1.2, 0.7, "b[0]*','~b[1]*','~b[2]", "param",
-  "u", 3.5, 2.0, "u[k]", "latent",
-  "A", 4.8, 3.6, "A[kij]", "latent",
-  "O", 6.3, 2.15, "O[kij]", "input",
-  "x", 4.8, 0.7, "x[kijt]", "observed",
-  "a", 7.8, 0.7, "a[it]*','~a[jt]", "input")
+  ~id, ~x, ~y, ~label, ~kind, ~desc,
+  "g", 0.4, 3.6, "g", "latent", "block-model group of every species, shared by all site-years",
+  "M", 2.0, 3.6, "M[ij]", "latent", "metaweb link, 1 if plant i and bee j can interact at all",
+  "r1", 1.2, 2.75, "r[1]", "param", "effect of log overlap on the logit chance that a metaweb link is realised",
+  "ms", 0.4, 2.0, "mu*','~sigma", "param", "mean and standard deviation of the site-year densities u",
+  "b", 1.2, 0.7, "b[0]*','~b[1]*','~b[2]", "param", "log recording rate at average activity, and its elasticities to bee and plant activity",
+  "u", 3.5, 2.0, "u[k]", "latent", "logit density of site-year k, i.e. how likely a metaweb link is realised there",
+  "A", 4.8, 3.6, "A[kij]", "latent", "latent link, 1 if plant i and bee j interact in site-year k",
+  "O", 6.3, 2.15, "O[kij]", "input", "overlap of the seasonal activity of i and j in site-year k (Bhattacharyya coefficient)",
+  "x", 4.8, 0.7, "x[kijt]", "observed", "1 if the pair was recorded on sampling date t",
+  "a", 7.8, 0.7, "a[it]*','~a[jt]", "input", "activity of plant i and of bee j on date t, from the activity model")
 m3_edges <- tribble(~from, ~to, "g", "M", "M", "A", "ms", "u", "u", "A", "r1", "A", "O", "A",
                     "A", "x", "b", "x", "a", "x", "a", "O")
 m3_bands <- tribble(
   ~xmin, ~xmax, ~ymin, ~ymax, ~label, ~fill,
   -0.3, 2.7, 0.15, 4.5, "shared", band_shared,
   2.9, 8.6, 0.15, 4.5, "one per site-year", band_local)
-draw_dag(m3_nodes, m3_edges, m3_bands, title = "Model 3",
-         subtitle = "Activities (estimated beforehand) set both co-occurrence and detection on each date")
+dag_keyed(m3_nodes, m3_edges, m3_bands, title = "Model 3",
+          subtitle = "Activities (estimated beforehand) set both co-occurrence and detection on each date")
 ```
 
-**What model 3 leaves out.** Given the activities, every link of a species pair is recorded at the same rate.
+
+### Limitations
+
+Given the activities, every link of a species pair is recorded at the same rate.
 However, some pairs interact much more than others, e.g. a bee may forage on one plant and visit another only in passing.
-A binary link also discards the specimen counts per date, which say *how much* a pair interacts.
+A binary link also discards the specimen counts per date, which say how much a pair interacts.
 
-# Model 4: interaction rates
+# Model 4: interaction rates - adding the information in the counts
 
-**Idea.** We give each species pair its own strength and fit the number of specimens netted per date instead of recorded or not recorded.
-The latent network then becomes **weighted**, with a rate on every link.
+We give each species pair its own strength and fit the number of specimens netted per date instead of recorded or not recorded.
+The latent network then becomes weighted, with a rate on every link proportional to the number of specimens of a bee species netted in a given flower species.
 
 $$
 \begin{aligned}
@@ -732,7 +785,7 @@ $$
 Here $\tau$ is the standard deviation of pair strengths on the log-rate scale and $\phi$ is the negative binomial shape.
 The metaweb, co-occurrence and density are those of model 3.
 
-**Why negative binomial?** Specimens of a pair arrive in bursts, many on one date and none on the next, and vary more than a Poisson count allows.
+We use the negative binomial distribution to account for the overdispersion in the data. Specimens of a pair arrive in bursts, many on one date and none on the next, and vary more than a Poisson count allows.
 The shape $\phi$ measures that excess, and the fitted $\phi \approx$ `r sprintf("%.2f", m4[["phi"]])` is small.
 A date with no record is therefore likely even for a link with a sizeable mean.
 
@@ -752,8 +805,8 @@ ggplot(nb, aes(n, p, fill = dist)) +
        subtitle = sprintf("Same mean, negative binomial with the fitted shape φ = %.2f", m4[["phi"]]))
 ```
 
-**Summing out the pair strength.** We do not sample $\eta_{ij}$ pair by pair.
-Instead, its normal distribution is replaced by 15 weighted points (Gauss–Hermite nodes), and every likelihood becomes a weighted sum over them,
+We do not sample $\eta_{ij}$ pair by pair, instead, we integrate it out.
+Its normal distribution is replaced by 15 weighted points (Gauss–Hermite nodes), and every likelihood becomes a weighted sum over them,
 
 $$
 P(\text{counts of } ij \mid \text{link}) = \sum_{g=1}^{15} w_g\, P(\text{counts of } ij \mid \eta_{ij} = x_g) .
@@ -788,25 +841,25 @@ p_mult <- tibble(eta = seq(-2.5, 2.5, length.out = 200), mult = exp(m4[["tau"]] 
 p_gh + p_mult
 ```
 
-```{r fig-m4-dag, fig.height = 4.6, fig.width = 10}
+```{r fig-m4-dag, fig.height = 7, fig.width = 10}
 m4_nodes <- tribble(
-  ~id, ~x, ~y, ~label, ~kind,
-  "g", 0.4, 3.6, "g", "latent",
-  "M", 2.0, 3.6, "M[ij]", "latent",
-  "r1", 1.2, 2.75, "r[1]", "param",
-  "ms", 0.4, 2.0, "mu*','~sigma", "param",
-  "tau", 0.4, 0.75, "tau", "param",
-  "eta", 2.0, 1.25, "eta[ij]", "latent",
-  "b", 1.2, 0.3, "b*','~phi", "param",
-  "u", 3.5, 2.0, "u[k]", "latent",
-  "A", 4.8, 3.6, "A[kij]", "latent",
-  "O", 6.3, 2.15, "O[kij]", "input",
-  "n", 4.8, 0.7, "n[kijt]", "observed",
-  "a", 7.8, 0.7, "a[it]*','~a[jt]", "input")
+  ~id, ~x, ~y, ~label, ~kind, ~desc,
+  "g", 0.4, 3.6, "g", "latent", "block-model group of every species, shared by all site-years",
+  "M", 2.0, 3.6, "M[ij]", "latent", "metaweb link, 1 if plant i and bee j can interact at all",
+  "r1", 1.2, 2.75, "r[1]", "param", "effect of log overlap on the logit chance that a metaweb link is realised",
+  "ms", 0.4, 2.0, "mu*','~sigma", "param", "mean and standard deviation of the site-year densities u",
+  "tau", 0.4, 0.75, "tau", "param", "standard deviation of pair strengths on the log-rate scale",
+  "eta", 2.0, 1.25, "eta[ij]", "latent", "strength of pair ij in standard deviations, shared by all site-years",
+  "b", 1.2, 0.3, "b*','~phi", "param", "b = (b0, b1, b2) of the log rate as in model 3, and the negative binomial shape φ",
+  "u", 3.5, 2.0, "u[k]", "latent", "logit density of site-year k, i.e. how likely a metaweb link is realised there",
+  "A", 4.8, 3.6, "A[kij]", "latent", "latent link, 1 if plant i and bee j interact in site-year k",
+  "O", 6.3, 2.15, "O[kij]", "input", "overlap of the seasonal activity of i and j in site-year k (Bhattacharyya coefficient)",
+  "n", 4.8, 0.7, "n[kijt]", "observed", "number of specimens of the pair netted on sampling date t",
+  "a", 7.8, 0.7, "a[it]*','~a[jt]", "input", "activity of plant i and of bee j on date t, from the activity model")
 m4_edges <- tribble(~from, ~to, "g", "M", "M", "A", "ms", "u", "u", "A", "r1", "A", "O", "A",
                     "A", "n", "b", "n", "a", "n", "a", "O", "tau", "eta", "eta", "n")
-draw_dag(m4_nodes, m4_edges, m3_bands, title = "Model 4",
-         subtitle = "Model 3 plus a strength per species pair, fitted to specimen counts")
+dag_keyed(m4_nodes, m4_edges, m3_bands, title = "Model 4",
+          subtitle = "Model 3 plus a strength per species pair, fitted to specimen counts")
 ```
 
 Model 4 yields a weighted network for every site-year, the expected number of specimens per sampling date for each pair, $E[A_{kij}\, \bar\lambda_{kij}]$, averaged over the posterior.
