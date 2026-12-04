@@ -1,8 +1,8 @@
-# The metaweb model of R/reconstruct_metaweb.R plus a pair-level interaction
+# The metaweb model of R/variants/reconstruct_metaweb.R plus a pair-level interaction
 # strength: species pairs differ in how often they interact beyond what
 # their activities imply.
 #
-# Model, as R/reconstruct_metaweb.R except detection:
+# Model, as R/variants/reconstruct_metaweb.R except detection:
 #   a local link of plant i and bee j in site-year k is recorded on date t
 #   with d_kijt = 1 - exp(-lambda_kijt),
 #     log lambda_kijt = b0 + b1 z(log bee activity) + b2 z(log plant
@@ -20,7 +20,7 @@
 #   d. density (r1, u_k, mu, sigma) | A, M as before.
 #   Local link probabilities are Rao-Blackwellised over eta and A. Every
 #   `store_every` kept iterations the state is stored (P(A = 1 | eta), eta,
-#   theta) for predictions on held-out dates (R/holdout_check.R).
+#   theta) for predictions on held-out dates (R/variants/holdout_check.R).
 #
 # Weighted version (ECO_COUNTS=1; model 4 of the report): the number of specimens of the pair netted
 #   on a date, n_kijt, instead of recorded / not recorded. Given a local link,
@@ -38,14 +38,14 @@
 #   and metaweb.csv (strength).
 #
 # Usage:
-#   Rscript R/reconstruct_metaweb_pair.R chain <k>
-#   Rscript R/reconstruct_metaweb_pair.R combine
+#   Rscript R/variants/reconstruct_metaweb_pair.R chain <k>
+#   Rscript R/variants/reconstruct_metaweb_pair.R combine
 # Output (data/reconstruction_metaweb_pair/, data/reconstruction_metaweb_count/
 #   with ECO_COUNTS=1; ..._floral with ECO_FLORAL=1, ..._holdout with
 #   ECO_HOLDOUT=1): chain_<k>.rds, pairs.csv, networks.csv, metaweb.csv,
 #   params.csv, dyad_dates.rds
 
-source("R/reconstruct_metaweb.R")   # MW, mweb, logaddexp, metaweb_edges, combine_metaweb
+source("R/variants/reconstruct_metaweb.R")   # MW, mweb, logaddexp, metaweb_edges, combine_metaweb
 
 counts_on <- function() identical(Sys.getenv("ECO_COUNTS"), "1")
 
@@ -309,6 +309,6 @@ if (sys.nframe() == 0L) {
     print(summary(select(out$networks, links_observed, links_expected,
                          links_expected_chain_sd, max_prob_chain_range)))
   } else {
-    stop("usage: Rscript R/reconstruct_metaweb_pair.R chain <k> | combine")
+    stop("usage: Rscript R/variants/reconstruct_metaweb_pair.R chain <k> | combine")
   }
 }

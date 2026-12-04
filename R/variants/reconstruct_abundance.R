@@ -1,5 +1,5 @@
 # Latent-network reconstruction with detection driven by bee activity and
-# plant visitation (R/abundance.R), learned jointly from all networks.
+# plant visitation (R/variants/abundance.R), learned jointly from all networks.
 #
 # Model, network k, plant i, bee j, sampling date t of the site-year:
 #   - latent link: recorded on date t with probability
@@ -12,18 +12,18 @@
 # The measurement likelihood of a dyad is a product over its dates, given to
 # rgraphtool as a per-dyad log-likelihood ratio (llr_block_state(), >= 0.7.2).
 #
-# Sampler (Metropolis-within-Gibbs, as R/reconstruct_pooled.R):
+# Sampler (Metropolis-within-Gibbs):
 #   1. each network: `sweeps` MCMC sweeps at the current (b0, b1, b2);
 #   2. (b0, b1, b2): `h_steps` rounds of one-at-a-time random-walk Metropolis
 #      given the latent links of all networks (proposal sds adapted during
 #      burn-in towards 35% acceptance, then fixed).
 #
 # Usage:
-#   Rscript R/reconstruct_abundance.R chain <k>
-#   Rscript R/reconstruct_abundance.R combine
+#   Rscript R/variants/reconstruct_abundance.R chain <k>
+#   Rscript R/variants/reconstruct_abundance.R combine
 # Output (data/reconstruction_abundance/): chain_<k>.rds, pairs.csv,
 #   networks.csv, theta.csv, dyad_dates.rds
-# ECO_HOLDOUT=1: without the held-out dates (R/holdout.R), into
+# ECO_HOLDOUT=1: without the held-out dates (R/variants/holdout.R), into
 #   data/reconstruction_abundance_holdout/. ECO_WORKERS: fork workers (100).
 
 suppressPackageStartupMessages({
@@ -31,12 +31,12 @@ suppressPackageStartupMessages({
   library(parallel)
   library(rgraphtool)
 })
-source("R/reconstruct_networks.R")   # nets_rgt, net_meta
+source("R/variants/read_networks.R")   # nets_rgt, net_meta
 
 abund <- list(
   lq = log(1e-4),
   prior_sd = 2,
-  penalty = 0,           # subtracted from every dyad's log-likelihood ratio (R/reconstruct_penalty.R)
+  penalty = 0,           # subtracted from every dyad's log-likelihood ratio (R/variants/reconstruct_penalty.R)
   init_theta = c(b0 = -2, b1 = 0.5, b2 = 0.5),
   init_sweeps = 20000L,
   burnin_iter = 20000L,
@@ -55,7 +55,7 @@ abund <- list(
 # Dyad x date table for all networks
 
 build_dyad_dates <- function() {
-  spec <- load_spec()   # R/holdout.R, via R/read_networks.R
+  spec <- load_spec()   # R/variants/holdout.R, via R/variants/read_networks.R
   bee <- read.csv(file.path(out_path("data/abundance"), "bee_activity.csv"))
   plant <- read.csv(file.path(out_path("data/abundance"), "plant_activity.csv"))
   dates <- spec |> distinct(site_year = SiteYear, Date)
@@ -270,6 +270,6 @@ if (sys.nframe() == 0L) {
     print(summary(select(out$networks, links_observed, links_expected,
                          links_expected_chain_sd, max_prob_chain_range)))
   } else {
-    stop("usage: Rscript R/reconstruct_abundance.R chain <k> | combine")
+    stop("usage: Rscript R/variants/reconstruct_abundance.R chain <k> | combine")
   }
 }

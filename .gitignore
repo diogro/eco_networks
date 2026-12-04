@@ -6,6 +6,9 @@ data/*.Rdata
 .gitignore
 pixi.lock
 # produced networks (regenerate with the scripts in R/)
+data/activity/
+data/model_*/
+data/holdout/
 data/graphs/
 data/gt/
 data/reconstruction/

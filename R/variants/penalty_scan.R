@@ -1,17 +1,17 @@
 # Held-out-date score of the penalised abundance model for each penalty c
-# (R/reconstruct_penalty.R), as R/holdout_check.R:
+# (R/variants/reconstruct_penalty.R), as R/variants/holdout_check.R:
 #   P(recorded on held-out date) = P(link | other dates) * d + (1 - P(link)) * q,
 #   d = 1 - exp(-exp(b0 + b1 za + b2 zb)) averaged over posterior draws of b.
-# Run after R/holdout_check.R (uses its pair table for the held-out records
+# Run after R/variants/holdout_check.R (uses its pair table for the held-out records
 # and activities). c = 0 is the unpenalised abundance model. Scores also
 # given that both species were netted on the held-out date (*_cond columns,
 # as summary_conditional.csv).
 #
-# Usage: Rscript R/penalty_scan.R
+# Usage: Rscript R/variants/penalty_scan.R
 # Output: data/holdout_check/penalty_scan.csv, penalty_pairs.csv
 
 suppressPackageStartupMessages(library(dplyr))
-source("R/holdout.R")   # p_given_caught
+source("R/variants/holdout.R")   # p_given_caught
 set.seed(20261209L)
 q <- 1e-4; n_draws <- 400L
 base <- read.csv("data/holdout_check/pairs.csv") |> filter(model == "Abundance") |>

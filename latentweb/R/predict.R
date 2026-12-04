@@ -36,7 +36,8 @@ predict_dates <- function(fit, dates, activity = NULL) {
     if (!length(s)) stop("the fit has no stored draws (control$store_every = 0)")
     rowMeans(sapply(s, function(j) {
       pA <- ch$store$pA[i, j]
-      d <- det$p_record(ch$store$nat[j, ], det$nodes$x[ch$store$node[loc$mw[i], j]], new)
+      x <- if (is.null(ch$store$node)) 0 else det$nodes$x[ch$store$node[loc$mw[i], j]]   # no pair strength
+      d <- det$p_record(ch$store$nat[j, ], x, new)
       pA * d + (1 - pA) * q
     }))
   }))

@@ -6,7 +6,7 @@
 \usage{
 fit_latent(
   v,
-  model = model_4(),
+  model = latent_model(),
   activity = NULL,
   chains = 4L,
   warmup = 10000L,
@@ -19,7 +19,7 @@ fit_latent(
 \arguments{
 \item{v}{A \code{\link[=visits]{visits()}} object.}
 
-\item{model}{A \code{\link[=latent_model]{latent_model()}}, e.g. \code{\link[=model_4]{model_4()}}.}
+\item{model}{A \code{\link[=latent_model]{latent_model()}}.}
 
 \item{activity}{An \code{activity} object (\code{\link[=fit_activity]{fit_activity()}} or \code{\link[=as_activity]{as_activity()}}).
 Needed by models with activity-driven detection or seasonal overlap.}
@@ -40,7 +40,8 @@ detection updates per iteration, 5), \code{store_every} (kept iterations
 between stored draws for prediction, 20; 0 stores none), \code{q} (false
 record rate per date, 1e-4), \code{prior_sd} (2), \code{adapt_every} (200),
 \code{refresh} (progress message every so many iterations, 0 for none),
-\code{seed}.}
+\code{seed}, and \code{workers} (without a metaweb: forked processes that share
+the networks of one chain, 1).}
 }
 \value{
 An object of class \code{latent_fit}. See \code{\link[=local_links]{local_links()}},

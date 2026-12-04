@@ -1,21 +1,21 @@
-# The abundance model of R/reconstruct_abundance.R with a fixed penalty on
+# The abundance model of R/variants/reconstruct_abundance.R with a fixed penalty on
 # latent links, to bring the density of the latent networks under control.
 #
-# Model: as R/reconstruct_abundance.R, except that every dyad's
+# Model: as R/variants/reconstruct_abundance.R, except that every dyad's
 # log-likelihood ratio (link vs no link) is reduced by a constant c. This
 # multiplies the prior odds of each latent link by exp(-c), on top of the
 # block-model prior. c is not learned: detection level and density trade off
 # (a learned c would settle where the block model wants it), so c is chosen
-# by how well the model predicts held-out sampling dates (R/penalty_scan.R).
+# by how well the model predicts held-out sampling dates (R/variants/penalty_scan.R).
 #
 # Usage:
-#   Rscript R/reconstruct_penalty.R chain <k> <c>
-#   Rscript R/reconstruct_penalty.R combine <c>
+#   Rscript R/variants/reconstruct_penalty.R chain <k> <c>
+#   Rscript R/variants/reconstruct_penalty.R combine <c>
 # Output: data/reconstruction_penalty_<c>/ (or ..._holdout with
-#   ECO_HOLDOUT=1), files as R/reconstruct_abundance.R.
+#   ECO_HOLDOUT=1), files as R/variants/reconstruct_abundance.R.
 # ECO_SHORT=1: 2 chains of 5,000 + 5,000 iterations, for scanning c.
 
-source("R/reconstruct_abundance.R")   # abund, DD, run_abundance_chain, combine_abundance
+source("R/variants/reconstruct_abundance.R")   # abund, DD, run_abundance_chain, combine_abundance
 
 penalty_opts <- function(c) {
   o <- modifyList(abund, list(
@@ -44,6 +44,6 @@ if (sys.nframe() == 0L) {
     print(summary(select(out$networks, links_observed, links_expected,
                          links_expected_chain_sd, max_prob_chain_range)))
   } else {
-    stop("usage: Rscript R/reconstruct_penalty.R chain <k> <c> | combine <c>")
+    stop("usage: Rscript R/variants/reconstruct_penalty.R chain <k> <c> | combine <c>")
   }
 }

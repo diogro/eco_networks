@@ -12,8 +12,8 @@ local_links(fit)
 \value{
 One row per plant x pollinator pair of each network: \code{prob}, the
 posterior probability that the pair is a link there, its range between
-chains, \code{prob_metaweb}, and for rate models \code{rate}, the expected
-specimens per sampling date (the weighted latent network).
+chains, with a metaweb \code{prob_metaweb}, and for rate models \code{rate}, the
+expected specimens per sampling date (the weighted latent network).
 }
 \description{
 Latent links of every network

@@ -1,8 +1,8 @@
 # Hand-off: latent plant–pollinator networks
 
-Status at 2 December 2026 (afternoon). Branch `latent-networks` of this repo. It needs
-rgraphtool 0.7.2 from branch `llr-state` of the rgraphtool repo, which is
-not yet merged into rgraphtool `main`.
+Status at 3 December 2026. Branch `latent-networks` of this repo. The models
+are fitted with the latentweb package in `latentweb/`, which needs
+rgraphtool 0.8.0 (on rgraphtool `main`).
 
 ## Goal
 
@@ -32,52 +32,43 @@ without proper bipartite support.
 | Lecture-style walk-through of models 1–4 (diagrams, equations, network figures drawn with rgraphtool) | `reports/model_explainer.Rmd`; render to `reports/model_explainer.html` (about 8 MB). Needs the fits of models 1–4. |
 | Paper and its code | `original paper/` (untracked) |
 | Field sampling protocol, 2014 | `sampling_protocol_2014.doc` (untracked; summarised below) |
+| The models as a package | `latentweb/` (`README.md`, `DESIGN.md`); install with `R CMD INSTALL latentweb` |
 | All model outputs | `data/*/` (all ignored by git; regenerate with the commands below) |
 
 ## Pipeline
 
 Run every script from the repo root. The report is built around four
-models, each adding one thing to the one before; the other fits are
-variants kept for its section 9.
+models, each adding one thing to the one before. Each has one script that
+defines the model and fits it with latentweb, one chain per process.
 
 | Step | Script | Output | Time per chain |
 |---|---|---|---|
-| Bipartite graphs per site-year | `R/read_networks.R` (sourced by the others) | in memory: `nets_rgt`, `net_meta` | seconds |
-| Floral surveys and pan traps, cleaned | `R/independent_abundance.R` | `data/independent/` | seconds |
-| Activity models | `R/abundance.R`; `ECO_FLORAL=1` adds bloom presence to the plant model | `data/abundance/`, `data/abundance_floral/` | 30 s in all |
-| **1. Pooled Beta** | `R/reconstruct_pooled.R` | `data/reconstruction_pooled/` | 24 min, 100 workers |
-| **2. Metaweb** (Beta detection) | `R/reconstruct_metaweb_beta.R` | `data/reconstruction_metaweb_beta/` | 12 min, one process |
-| **3. Metaweb + abundance** (visitation-only plant activity) | `ECO_ITER_SCALE=2 R/reconstruct_metaweb.R` | `data/reconstruction_metaweb/` | 47 min, one process |
-| **4. Interaction rates** (weighted; 3 + pair strength, fitted to specimen counts) | `ECO_COUNTS=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_count/` (`rate` in `pairs.csv`, `strength` in `metaweb.csv`) | 105 min, one process |
-| Variant 3a: model 3 with bloom presence | `ECO_FLORAL=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb.R` | `data/reconstruction_metaweb_floral/` | 47 min, one process |
-| Variant 3b: no metaweb | `R/reconstruct_abundance.R` | `data/reconstruction_abundance/` | 44 min, 100 workers |
-| Variant 3c: 3 + pair strength (model 4 on presence) | `R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_pair/` | 45 min, one process |
-| Variant 3d: 3 + site × date effect | `R/reconstruct_metaweb_date.R` | `data/reconstruction_metaweb_date/` | 36 min, one process |
-| Variant 3e: 3c with bloom | `ECO_FLORAL=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_pair_floral/` | 85 min, one process |
-| Variant 4a: model 4 with bloom | `ECO_FLORAL=1 ECO_COUNTS=1 ECO_ITER_SCALE=2 R/reconstruct_metaweb_pair.R` | `data/reconstruction_metaweb_count_floral/` | 110 min, one process |
-| Link-penalty scan on 3b | `R/reconstruct_penalty.R chain k c`, then `R/penalty_scan.R` (after the held-out check) | `data/reconstruction_penalty_<c>_holdout/`, `data/holdout_check/penalty_scan.csv` | 8 min (short runs), 50 workers |
-| Held-out-date check | `ECO_HOLDOUT=1` for all of the above, then `R/holdout_check.R` | `data/*_holdout/`, `data/holdout_check/` | as above |
-| Bloom presence vs quadrat count vs netting | `R/floral_vs_visitation.R` | `data/holdout_check/floral_*.csv` | seconds |
+| The data as latentweb objects, site-year table | `R/data.R` (sourced by the others; `R/plant_names.R` merges plant synonyms) | in memory | seconds |
+| Records and activities, all dates and held-out design | `R/activity.R` | `data/activity/all.rds`, `holdout.rds` | 40 s in all |
+| **1. Pooled Beta** | `R/model_1.R` | `data/model_1/` | see the report; `ECO_WORKERS` cores (default 8) |
+| **2. Metaweb** (Beta detection) | `R/model_2.R` | `data/model_2/` | one core |
+| **3. Metaweb + abundance** | `R/model_3.R` | `data/model_3/` | one core |
+| **4. Interaction rates** (weighted; the model for the results) | `R/model_4.R` | `data/model_4/` | about 2 h, one core |
+| 5. Weighted metaweb (experimental, explainer only) | `R/model_5.R` | `data/model_5/` | about 4 h, one core |
+| Held-out scores of every model, variants included | `R/holdout_scores.R` | `data/holdout/` | seconds |
+| Fits read back with the study's names | `R/results.R` (`read_model("model_3")`, `read_activity()`), sourced by both reports | in memory | seconds |
 
-Every model script takes `chain <k>` and `combine`; each model runs 4
-chains. `ECO_ITER_SCALE=k` multiplies the burn-in and sampling of
-the metaweb scripts and must be given to their `combine` too. With
-`ECO_FLORAL=1` every script reads and writes `<dir>_floral`, so the fits
-without the surveys stay in place. The full command list is in the last
-section of the report; `./run_all.sh` runs the whole pipeline and renders
-the report (about 3 h on 448 cores). The report reads the combined outputs
-of every fit above, so all must exist before it renders. `ECO_WORKERS`
-sets the fork workers of `reconstruct_pooled.R` and
-`reconstruct_abundance.R` (default 100). In held-out mode (`R/holdout.R`),
-one random date (fixed seed) is dropped from each of the 57 site-years with
-≥ 4 dates.
+Every model script takes `chain <k> [holdout]` and `combine [holdout]`
+(`R/run_model.R`), and each model runs 4 chains of 20,000 warm-up and
+20,000 kept iterations. With `holdout` the fit goes to
+`data/model_<n>_holdout/`: one random date (fixed seed) is dropped from
+each of the 57 site-years with ≥ 4 dates, and `combine` scores the model on
+those dates. `combine` writes `results.rds`, the only file the reports
+read. `./run_all.sh` runs the whole pipeline and renders both reports.
 
-`R/reconstruct_metaweb_beta.R` takes its table of local pairs from
-`R/reconstruct_metaweb.R`, so it needs `data/abundance/` to exist although
-the model does not use abundance.
-
-The older `data/reconstruction_abundance_floral*/` folders hold a retired
-fit (variant 3b with a floral count term); nothing reads them.
+The variants of the report's section 9 (3a–3e, 4a, the link-penalty scan,
+the floral and pan-trap checks) are fitted with the scripts the analysis
+started with, kept unchanged in `R/variants/`. They source one another,
+switch behaviour through `ECO_HOLDOUT`, `ECO_FLORAL`, `ECO_COUNTS` and
+`ECO_ITER_SCALE`, and write CSV folders (`data/reconstruction_*/`,
+`data/abundance*/`, `data/holdout_check/`). `R/variants/run_variants.sh`
+runs them all. `R/holdout_scores.R` adds their held-out scores to its
+tables, so the report needs both sets of outputs.
 
 ## Models
 
@@ -116,10 +107,14 @@ SBM per site-year); 3c is model 4 fitted to recorded / not recorded; 3d
 adds δ_kt ~ N(0, ω²) in log λ, shared by every pair on a site-date; 3e and
 4a are 3c and model 4 with bloom.
 
-Models 3–4 and the variants pass a per-dyad log-likelihood ratio to
-rgraphtool through `llr_block_state()`. Model 4's weights live outside the
-block model; putting them inside needs rgraphtool work (milestone 15 of
-its `ROADMAP.md`, branch `latent-poisson`).
+Models 2–4 pass a per-pair log-likelihood ratio to rgraphtool's
+`latent_poisson_block_state()` as a `"binary"` measurement. Model 1 and the
+variants use `llr_block_state()`, a simple graph (see `latentweb/DESIGN.md`
+for why model 1 does). Model 4's weights live outside the block model.
+Model 5 puts them inside (rgraphtool milestone 15, done in 0.8.0): it
+predicts held-out dates slightly worse than model 4 (−0.531 against −0.521
+given the species) and takes twice as long, so model 4 stays the model for
+the results (decided 3 December 2026).
 
 ## Results so far
 
@@ -127,8 +122,8 @@ Held-out scores are **given that both species of a pair were netted on the
 held-out date** (`summary_conditional.csv`): 552 of the 4,980 pairs, with
 all 292 of the held-out records that involve known species. The prediction
 p is conditioned as p / (p + (1 − p) A B), A (B) the chance that the bee
-(plant) is recorded with another partner (`p_given_caught()` in
-`R/holdout.R`). The other 173 held-out records involve a species not seen
+(plant) is recorded with another partner (`score_heldout()` in latentweb, after `p_given_caught()` in
+`R/variants/holdout.R`). The other 173 held-out records involve a species not seen
 on the other dates and cannot be predicted by any of the models.
 
 | | 1. Pooled Beta | 2. Metaweb | 3. Metaweb + abundance | 4. Interaction rates | 3a. 3 + bloom | 3b. no metaweb | 3c. 3 + pair | 3d. 3 + date | 3e. 3c + bloom | 4a. 4 + bloom |
@@ -198,11 +193,10 @@ What has been learned:
 1. **Species occupancy.** Whether a known species turns up on a date is
    not modelled. An occupancy layer would complete the model, allow
    unconditional scoring, and may be the right place for bloom.
-2. **Weighted networks in rgraphtool.** Milestone 15 of rgraphtool's
-   `ROADMAP.md` (branch `latent-poisson`): a latent Poisson
-   multigraph state with a per-dyad measurement of the multiplicity
-   (counts per occasion with exposures), bipartite types, and multiplicity
-   marginals. It would put model 4's weights under the block-model prior.
+2. **Weights under the block model.** Done in rgraphtool 0.8.0 and tried as
+   model 5, which does not beat model 4. A weight cannot fall below one, so
+   weak links are read as absent. A finer scale at the low end is the thing
+   to try if this is taken up again.
 3. **Recompute the paper's analyses on posterior network samples**
    (dissimilarity, muritz alignment in `original paper/bernibra-…`, species
    roles), under models 3 and 4, binary and weighted.
@@ -215,14 +209,14 @@ What has been learned:
    be needed, and netting predicts better).
 6. **Mixing** of pair-level metaweb probabilities, r₁ and σ in models 3–4.
 7. **Activity model.** Refit with `nAGQ = 1`.
-8. **rgraphtool housekeeping.** Merge `llr-state` (0.7.2) into `main` and
-   run `R CMD check`.
+8. **Variants in the package.** 3b is `latent_model(detect_rate(), sharing =
+   "none")` in latentweb, and 3c `detect_rate(pair_strength = TRUE)`.
+   Neither has been run at full length with the package. 3a, 3e and 4a
+   need the floral activities passed with `as_activity()`, and 3d a new
+   detection module.
 
 ## Practical notes
 
-- **Pushing.** The HTTPS remote fails for this repo; push with
-  `git push git@github.com:diogro/eco_networks.git latent-networks`.
-  rgraphtool's `origin` is already SSH.
 - **Report conventions.**
   - The report follows the structure of `reports/model_explainer.Rmd`:
     summary, data (1), the common skeleton (2), one section per model in
@@ -239,9 +233,8 @@ What has been learned:
     categorical hue passes all-pairs with the first three.
   - Held-out numbers in the text are the conditional scores (`ho_get`,
     `sc_get`); `sm_get` reads the unconditional ones.
-- **Chain diagnostics.** Each chain writes a log every 1,000 iterations to
-  `data/<dir>/chain_k.log`. R-hat helpers and convergence tables are in the
-  report.
-- **Old per-network script.** `R/reconstruct_networks.R` keeps
-  `measured_state()`, which the pooled sampler uses. Its own results are
-  superseded.
+- **Chain diagnostics.** `run_all.sh` sends each chain's progress, one line
+  every 1,000 iterations, to `data/<dir>/chain_k.log`. R-hat helpers and
+  convergence tables are in the report.
+- **Installed packages.** The scripts need latentweb and rgraphtool ≥ 0.8.0
+  in the R library.

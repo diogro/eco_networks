@@ -1,10 +1,10 @@
 # Are pan-trap catches a better measure of bee abundance than the netted
 # specimens, and do the two agree? Exploratory; prints to the console.
-# Needs data/independent/ (R/independent_abundance.R).
-# Usage: Rscript R/pan_vs_net.R
+# Needs data/independent/ (R/variants/independent_abundance.R).
+# Usage: Rscript R/variants/pan_vs_net.R
 
 suppressPackageStartupMessages({library(dplyr); library(tidyr)}); options(width = 170)
-source("R/holdout.R"); spec <- load_spec(FALSE)
+source("R/variants/holdout.R"); spec <- load_spec(FALSE)
 pan_all <- read.csv("data/independent/pan_bees.csv")
 ps <- read.csv("data/independent/pan_samples.csv")
 sd <- read.csv("data/independent/site_dates.csv") |> filter(has_pan)

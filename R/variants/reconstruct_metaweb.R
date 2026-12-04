@@ -1,6 +1,6 @@
 # Latent plant-pollinator networks with a shared metaweb, co-occurrence and a
 # learned density, on top of the activity-driven detection of
-# R/reconstruct_abundance.R.
+# R/variants/reconstruct_abundance.R.
 #
 # Model (plant i, bee j, site-year k, sampling date t):
 #   1. Metaweb M_ij in {0, 1}: can i and j interact at all? One bipartite
@@ -15,7 +15,7 @@
 #      0 = never active together), so co-occurrence is required rather than
 #      read as low detectability; u_k: the density of network k, with
 #      u_k ~ N(mu, sigma^2) pooled over networks.
-#   3. Detection, as R/reconstruct_abundance.R: a local link is recorded on
+#   3. Detection, as R/variants/reconstruct_abundance.R: a local link is recorded on
 #      date t with d_kijt = 1 - exp(-exp(b0 + b1 z(log bee activity) +
 #      b2 z(log plant visitation))); no local link: q = 1e-4 per date.
 #   Priors: b, r1, mu ~ N(0, 2^2); sigma ~ half-N(0, 1).
@@ -32,13 +32,13 @@
 #   Local link probabilities are Rao-Blackwellised: P(A = 1 | M, ...).
 #
 # Usage:
-#   Rscript R/reconstruct_metaweb.R chain <k>
-#   Rscript R/reconstruct_metaweb.R combine
+#   Rscript R/variants/reconstruct_metaweb.R chain <k>
+#   Rscript R/variants/reconstruct_metaweb.R combine
 # Output (data/reconstruction_metaweb/): chain_<k>.rds, pairs.csv,
 #   networks.csv, metaweb.csv, params.csv, dyad_dates.rds
-# ECO_HOLDOUT=1: without the held-out dates (R/holdout.R), into
+# ECO_HOLDOUT=1: without the held-out dates (R/variants/holdout.R), into
 #   data/reconstruction_metaweb_holdout/.
-# ECO_FLORAL=1: plant activity with the floral surveys (R/abundance.R), into
+# ECO_FLORAL=1: plant activity with the floral surveys (R/variants/abundance.R), into
 #   data/reconstruction_metaweb_floral/ (variant 3a; model 3 is without).
 # ECO_ITER_SCALE=k: k times the default burn-in and sampling iterations.
 
@@ -46,7 +46,7 @@ suppressPackageStartupMessages({
   library(dplyr)
   library(rgraphtool)
 })
-source("R/reconstruct_abundance.R")   # DD, row_loglik_*, theta_update, nets_rgt, net_meta
+source("R/variants/reconstruct_abundance.R")   # DD, row_loglik_*, theta_update, nets_rgt, net_meta
 
 iter_scale <- function() as.integer(Sys.getenv("ECO_ITER_SCALE", "1"))
 
@@ -275,6 +275,6 @@ if (sys.nframe() == 0L) {
     print(summary(select(out$networks, links_observed, links_expected,
                          links_expected_chain_sd, max_prob_chain_range)))
   } else {
-    stop("usage: Rscript R/reconstruct_metaweb.R chain <k> | combine")
+    stop("usage: Rscript R/variants/reconstruct_metaweb.R chain <k> | combine")
   }
 }

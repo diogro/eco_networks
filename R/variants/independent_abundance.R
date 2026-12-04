@@ -1,6 +1,6 @@
 # Clean the independent abundance data: floral quadrat surveys (plants) and
 # pan-trap catches (bees). The floral surveys feed the plant activity model
-# (R/abundance.R); the pan catches are not used by any model yet.
+# (R/variants/abundance.R); the pan catches are not used by any model yet.
 #
 # Input (unpublished lab data, ignored by git):
 #   data/veg-complete.RData       `dd`: one row per site, date and quadrat;
@@ -21,7 +21,7 @@
 #                      session times
 #   coverage.txt       the summary printed at the end
 #
-# Usage: Rscript R/independent_abundance.R
+# Usage: Rscript R/variants/independent_abundance.R
 
 suppressPackageStartupMessages({
   library(dplyr)

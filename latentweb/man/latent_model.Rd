@@ -18,8 +18,9 @@ with a probability per network (\verb{logit rho_k = u_k}, \code{u_k ~ N(mu, sigm
 species (\verb{+ r1 log O_kij}) and needs activities.}
 
 \item{sharing}{\code{"metaweb"}: one network of possible interactions with a
-nested block model, shared by all networks. (\code{"none"}, a separate block
-model per network, is planned.)}
+nested block model, shared by all networks. \code{"none"}: a separate nested
+block model per network, which is then the whole prior of a link, so
+\code{cooccurrence} is not used and pair strengths are not available.}
 }
 \value{
 An object of class \code{latent_model}.
@@ -27,6 +28,15 @@ An object of class \code{latent_model}.
 \description{
 Combines the three choices that distinguish the models.
 }
-\seealso{
-\code{\link[=model_1]{model_1()}} to \code{\link[=model_4]{model_4()}} for the nested sequence.
+\examples{
+# pooled Beta detection, a block model per network
+latent_model(detect_beta(), sharing = "none")
+# the same detection with a shared metaweb
+latent_model(detect_beta(), "density")
+# activity-driven detection and co-occurrence from seasonal overlap
+latent_model(detect_rate(), "overlap")
+# pair strengths fitted to specimen counts: weighted latent networks
+latent_model(detect_rate(pair_strength = TRUE, counts = TRUE), "overlap")
+# the pair strength as the weight of the metaweb link
+latent_model(detect_rate(weights = TRUE, counts = TRUE), "overlap")
 }

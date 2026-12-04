@@ -1,16 +1,16 @@
-# The metaweb model of R/reconstruct_metaweb.R plus a site x date effect on
+# The metaweb model of R/variants/reconstruct_metaweb.R plus a site x date effect on
 # detection: catches vary from one sampling date to the next (weather,
 # flowering on the day, netting conditions) in ways the seasonal activity
 # curves cannot capture.
 #
-# Model, as R/reconstruct_metaweb.R except detection:
+# Model, as R/variants/reconstruct_metaweb.R except detection:
 #   a local link of plant i and bee j in site-year k is recorded on date t
 #   with d_kijt = 1 - exp(-lambda_kijt),
 #     log lambda_kijt = b0 + b1 z(log bee activity) + b2 z(log plant
 #                       visitation) + delta_kt,
 #   delta_kt ~ N(0, omega^2), shared by every pair sampled on that date.
 #   omega ~ half-N(0, 1); other priors as before.
-#   On a date the model has not seen (R/holdout_check.R), delta is unknown
+#   On a date the model has not seen (R/variants/holdout_check.R), delta is unknown
 #   and detection is averaged over N(0, omega^2). Since detection is concave
 #   in log lambda, that average is lower than detection at delta = 0.
 #
@@ -24,13 +24,13 @@
 #   d. density (r1, u_k, mu, sigma) | A, M as before.
 #
 # Usage:
-#   Rscript R/reconstruct_metaweb_date.R chain <k>
-#   Rscript R/reconstruct_metaweb_date.R combine
+#   Rscript R/variants/reconstruct_metaweb_date.R chain <k>
+#   Rscript R/variants/reconstruct_metaweb_date.R combine
 # Output (data/reconstruction_metaweb_date/, or ..._holdout with
 #   ECO_HOLDOUT=1): chain_<k>.rds, pairs.csv, networks.csv, metaweb.csv,
 #   params.csv, date_effects.csv
 
-source("R/reconstruct_metaweb.R")   # MW, mweb, logaddexp, metaweb_edges, combine_metaweb
+source("R/variants/reconstruct_metaweb.R")   # MW, mweb, logaddexp, metaweb_edges, combine_metaweb
 
 mdate <- modifyList(mweb, list(
   init_log_omega = log(0.3),
@@ -220,6 +220,6 @@ if (sys.nframe() == 0L) {
                          links_expected_chain_sd, max_prob_chain_range)))
     print(summary(select(out$date_effects, delta, delta_sd, delta_chain_range)))
   } else {
-    stop("usage: Rscript R/reconstruct_metaweb_date.R chain <k> | combine")
+    stop("usage: Rscript R/variants/reconstruct_metaweb_date.R chain <k> | combine")
   }
 }

@@ -14,7 +14,7 @@ One row per plant x pollinator pair of the whole study: \code{prob},
 the posterior probability that the two can interact, the number of
 networks in which both occur and in which the pair was recorded, and
 with pair strengths \code{strength}, the pair's rate relative to the rate its
-activities imply, given a link. With metaweb weights (model 5) it is the
+activities imply, given a link. With metaweb weights it is the
 posterior mean weight given a link.
 }
 \description{

@@ -34,7 +34,7 @@ ramp_blue <- c("#f4f8fd", "#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e")
 pal_model <- c(`Observed network` = "#8c8c8c", `1. Pooled Beta` = "#257de0",
                `2. Metaweb` = "#f47230", `3. Metaweb + abundance` = "#00b894",
                `4. Interaction rates` = "#7a3e00")
-# held-out labels (R/holdout_check.R) of the four models and the observed network
+# held-out labels (R/holdout_scores.R) of the four models and the observed network
 ho_lab <- c(`Recorded only` = "Observed network", `Pooled Beta` = "1. Pooled Beta",
             `Metaweb Beta` = "2. Metaweb", `Metaweb` = "3. Metaweb + abundance",
             `Metaweb + counts` = "4. Interaction rates")
@@ -56,12 +56,14 @@ theme_set(theme_report())
 ```
 
 ```{r data}
-source("R/holdout.R")
-spec <- load_spec(holdout = FALSE)   # plant synonyms merged (R/plant_names.R)
-res_dir <- "data/reconstruction_pooled"
-pairs <- read.csv(file.path(res_dir, "pairs.csv"))
-networks <- read.csv(file.path(res_dir, "networks.csv"))
-hyper <- read.csv(file.path(res_dir, "hyper.csv")) |> filter(kept)
+source("R/results.R")
+spec <- load_spec()   # plant synonyms merged (R/plant_names.R)
+# the four models (R/model_1.R to R/model_4.R), read with the names of this study
+fits <- lapply(c(m1 = "model_1", m2 = "model_2", m3 = "model_3", m4 = "model_4"), read_model)
+pairs <- fits$m1$pairs
+networks <- fits$m1$networks
+hyper <- fits$m1$params |> filter(kept)
+ho_dir <- "data/holdout"   # held-out scores (R/holdout_scores.R)
 
 networks <- networks |>
   mutate(status = factor(status, levels = names(pal_status)),
@@ -73,22 +75,21 @@ networks <- networks |>
 ## Summary
 
 ```{r summary-data}
-sm_ratio <- function(dir) {
-  n <- read.csv(file.path("data", dir, "networks.csv"))
+sm_ratio <- function(f) {
+  n <- f$networks
   c(ratio = sum(n$links_expected) / sum(n$links_observed),
     conn = sum(n$links_expected) / sum(n$n_pairs))
 }
-sm <- sapply(c(m1 = "reconstruction_pooled", m2 = "reconstruction_metaweb_beta",
-               m3 = "reconstruction_metaweb"), sm_ratio)
-sm_ho <- read.csv("data/holdout_check/summary.csv")
+sm <- sapply(fits[c("m1", "m2", "m3")], sm_ratio)
+sm_ho <- read.csv(file.path(ho_dir, "summary.csv"))
 sm_get <- function(m, cls, what = "predicted") sm_ho[[what]][sm_ho$model == m & sm_ho$pair_class == cls]
 # held-out scores given both species were netted on the date (section 8)
-sc_ho <- read.csv("data/holdout_check/summary_conditional.csv")
+sc_ho <- read.csv(file.path(ho_dir, "summary_conditional.csv"))
 sc_get <- function(m, cls, what = "predicted") sc_ho[[what]][sc_ho$model == m & sc_ho$pair_class == cls]
-sm_b <- read.csv("data/reconstruction_metaweb/params.csv") |> filter(kept) |>
+sm_b <- fits$m3$params |> filter(kept) |>
   summarise(b1 = median(b1), b2 = median(b2))
-sm_m4_par <- read.csv("data/reconstruction_metaweb_count/params.csv") |> filter(kept)
-sm_m4 <- read.csv("data/reconstruction_metaweb_count/pairs.csv") |>
+sm_m4_par <- fits$m4$params |> filter(kept)
+sm_m4 <- fits$m4$pairs |>
   group_by(recorded = if_else(n_detected > 0, "Recorded", "Not recorded")) |>
   summarise(links = sum(prob), rate = sum(rate), .groups = "drop") |>
   mutate(links_share = links / sum(links), rate_share = rate / sum(rate))
@@ -250,11 +251,12 @@ For each network and each plant × pollinator pair *ij*:
   groups follow group-level rates. This is what lets the model decide which
   unrecorded pairs are likely real.
 
-The latent networks are sampled with the bipartite `MeasuredBlockState` of
-[rgraphtool](https://github.com/diogro/rgraphtool) (≥ 0.7.1; Peixoto 2018,
-*Phys. Rev. X* 8:041011), alternating with Metropolis updates of (α, β) given
-the latent links of all networks. Four chains of 30,000 iterations were run;
-the last 10,000 are kept (`R/reconstruct_pooled.R`).
+The latent networks are sampled with
+[rgraphtool](https://github.com/diogro/rgraphtool) (≥ 0.8.0; Peixoto 2018,
+*Phys. Rev. X* 8:041011), which takes a log-likelihood ratio per pair, alternating
+with Metropolis updates of (α, β) given the latent links of all networks. Four
+chains of 40,000 iterations were run, the last 20,000 kept, about
+`r round(median(fits$m1$minutes))` min each (`R/model_1.R`).
 
 Two simpler versions were tried first and rejected:
 
@@ -579,7 +581,7 @@ probabilities of single pairs should not be over-read yet.
 
 Model 1 reconstructs each site-year on its own, although the same species
 pairs recur across sites and years. This model keeps its detection and
-shares the links (`R/reconstruct_metaweb_beta.R`):
+shares the links (`R/model_2.R`):
 
 1. **Metaweb.** One latent bipartite network *M* over all plants and bees
    says which pairs *can* interact, with the nested bipartite block-model
@@ -595,18 +597,17 @@ shares the links (`R/reconstruct_metaweb_beta.R`):
 Priors: μ ~ N(0, 2²), σ ~ half-N(0, 1), (α, β) as in model 1. Nothing here
 uses abundance or phenology. The sampler alternates the metaweb (with the
 local links integrated out of its per-pair likelihood ratio), the local
-links, (α, β) and the densities. Four chains of 20,000 iterations, the last
-10,000 kept, about 12 min each.
+links, (α, β) and the densities. Four chains of 40,000 iterations, the last
+20,000 kept, about `r round(median(fits$m2$minutes))` min each.
 
 ```{r mb-results}
-mb_dir <- "data/reconstruction_metaweb_beta"
-mb_par <- read.csv(file.path(mb_dir, "params.csv")) |> filter(kept) |>
+mb_par <- fits$m2$params |> filter(kept) |>
   mutate(chain = factor(chain), missed = alpha / (alpha + beta))
-mb_pairs <- read.csv(file.path(mb_dir, "pairs.csv"))
-mb_networks <- read.csv(file.path(mb_dir, "networks.csv")) |>
+mb_pairs <- fits$m2$pairs
+mb_networks <- fits$m2$networks |>
   mutate(status = factor(status, levels = names(pal_status)),
          ratio = links_expected / links_observed)
-mb_cp <- read.csv(file.path(mb_dir, "metaweb.csv")) |> filter(n_networks > 0)
+mb_cp <- fits$m2$metaweb |> filter(n_networks > 0)
 ```
 
 ### Parameters
@@ -769,7 +770,7 @@ how much of the plot is in flower.
 
 Both activities are smoothed with the same Poisson-lognormal GLMM (lme4),
 fitted over every species recorded at a site in any year × every date that
-site was sampled, zeros included (`R/abundance.R`):
+site was sampled, zeros included (`R/activity.R`):
 
 `count ~ doy + doy² + (1 + doy + doy² | species) + (1 | site-year) + (1 | species:site) + (1 | species:site-year) + (1 | observation)`
 
@@ -779,8 +780,9 @@ sites and years instead of being the raw count. On a date left out of the
 fit (section 8) the activity comes from the seasonal curves alone.
 
 ```{r abund-data}
-a_fits <- readRDS("data/abundance/fits.rds")             # visitation-only plant model
-a_bee <- read.csv("data/abundance/bee_activity.csv")
+a_act <- read_activity()   # R/activity.R
+a_fits <- a_act$fits
+a_bee <- a_act$bee
 
 vc <- bind_rows(lapply(names(a_fits), function(w) {
   a_fits[[w]]$varcorr |>
@@ -791,12 +793,12 @@ vc <- bind_rows(lapply(names(a_fits), function(w) {
 vc |>
   mutate(term = recode(term,
                        "obs: (Intercept)" = "Observation (overdispersion)",
-                       "sp_site_year: (Intercept)" = "Species × site-year",
+                       "sp_network: (Intercept)" = "Species × site-year",
                        "sp_site: (Intercept)" = "Species × site",
                        "species: (Intercept)" = "Species",
                        "species: doy_s" = "Species: seasonal slope",
                        "species: doy_s2" = "Species: seasonal curvature",
-                       "site_year: (Intercept)" = "Site-year")) |>
+                       "network: (Intercept)" = "Site-year")) |>
   tidyr::pivot_wider(names_from = model, values_from = sd) |>
   mutate(across(c(Bees, Plants), ~ sprintf("%.2f", .x))) |>
   rename(`Random effect (SD, log scale)` = term)
@@ -855,19 +857,18 @@ to do.
 With the activities in hand, model 3 keeps the metaweb of model 2, replaces
 its Beta detection with one driven by the activities, and makes
 phenological overlap a condition for a local link
-(`R/reconstruct_metaweb.R`):
+(`R/model_3.R`):
 
 ```{r m3-results}
-m3_dir <- "data/reconstruction_metaweb"
-m3_par <- read.csv(file.path(m3_dir, "params.csv")) |> filter(kept) |>
+m3_par <- fits$m3$params |> filter(kept) |>
   mutate(chain = factor(chain))
-m3_pairs <- read.csv(file.path(m3_dir, "pairs.csv"))
-m3_networks <- read.csv(file.path(m3_dir, "networks.csv")) |>
+m3_pairs <- fits$m3$pairs
+m3_networks <- fits$m3$networks |>
   mutate(status = factor(status, levels = names(pal_status)),
          ratio = links_expected / links_observed)
-m3_meta <- read.csv(file.path(m3_dir, "metaweb.csv"))
+m3_meta <- fits$m3$metaweb
 m3_cp <- filter(m3_meta, n_networks > 0)
-m3_dd <- readRDS(file.path(m3_dir, "dyad_dates.rds"))
+m3_dd <- fits$m3$dates
 m3_med <- sapply(select(m3_par, b0, b1, b2, r1, mu, sigma), median)
 ab_rhat <- function(x, chain) {
   n <- length(x) / length(unique(chain))
@@ -903,10 +904,11 @@ without it (section 9) read a pair whose activity periods never overlap as
 overlap means the interaction cannot happen.
 
 Priors: *b*, *r*<sub>1</sub>, μ ~ N(0, 2²), σ ~ half-N(0, 1). The sampler
-alternates the metaweb (rgraphtool's `llr_block_state()`, 0.7.2, which takes
-a per-pair log-likelihood ratio, with the local links integrated out), the
+alternates the metaweb (rgraphtool's `latent_poisson_block_state()`, which
+takes a per-pair log-likelihood ratio, with the local links integrated out), the
 local links, the detection parameters and the density parameters. Four
-chains of 40,000 iterations, the last 20,000 kept, about 50 min each.
+chains of 40,000 iterations, the last 20,000 kept, about
+`r round(median(fits$m3$minutes))` min each.
 
 ### Parameters
 
@@ -1279,16 +1281,15 @@ Two weighted networks come out of it, both averaged over the posterior:
 the **local rate** of a pair in a site-year, *E*[*A* λ̄], the expected
 specimens per sampling date (zero without a link), and the **metaweb
 strength** of a species pair, *E*[exp(τ η) | *M* = 1], its rate relative to
-what the two species' activities imply. Script:
-`R/reconstruct_metaweb_pair.R` with `ECO_COUNTS=1`. Variant 3c is the same
+what the two species' activities imply. Script: `R/model_4.R`, about
+`r round(median(fits$m4$minutes))` min per chain. Variant 3c is the same
 model fitted to presence only, and 4a is model 4 with bloom presence.
 
 ```{r m4-data}
-m4_dir <- "data/reconstruction_metaweb_count"
-m4_par <- read.csv(file.path(m4_dir, "params.csv")) |> filter(kept)
-m4_networks <- read.csv(file.path(m4_dir, "networks.csv"))
-m4_meta <- read.csv(file.path(m4_dir, "metaweb.csv"))
-m4_pairs <- read.csv(file.path(m4_dir, "pairs.csv")) |>
+m4_par <- fits$m4$params |> filter(kept)
+m4_networks <- fits$m4$networks
+m4_meta <- fits$m4$metaweb
+m4_pairs <- fits$m4$pairs |>
   left_join(count(spec, site_year = SiteYear, plant = PlantGenusSpecies, pollinator = GenusSpecies,
                   name = "specimens"), by = c("site_year", "plant", "pollinator")) |>
   mutate(specimens = coalesce(specimens, 0L), obs_rate = specimens / n_dates,
@@ -1484,7 +1485,7 @@ constrained by data.
 ## 8. Held-out sampling dates
 
 A direct test of the reconstructions: remove one sampling date, chosen at
-random, from each of the `r nrow(holdout_dates(spec))` site-years with four or more dates;
+random, from each of the `r nrow(read_inputs(holdout = TRUE)$held)` site-years with four or more dates;
 refit every model (activity models included) on the remaining dates; and ask
 each model which pairs should be recorded on the removed date. For a pair,
 
@@ -1492,10 +1493,10 @@ P(recorded on held-out date) = P(link | other dates) × P(detected on that date 
 
 with detection from each model's own posterior: the Beta posterior of the
 pair's missed rate for models 1 and 2, and for model 3 the activities
-predicted for that date from the seasonal curves, without its netting. Model 4 also uses the pair's strength, and its
-predictions are averaged over stored posterior states. "Observed network"
-takes the recorded pairs as the only links, with model 3's detection. Pipeline: `R/holdout.R`,
-`ECO_HOLDOUT=1`, `R/holdout_check.R`.
+predicted for that date from the seasonal curves, without its netting. Model 4 also uses the pair's strength.
+Predictions are averaged over stored posterior states. "Observed network"
+takes the recorded pairs as the only links, with model 3's detection. Pipeline:
+`Rscript R/model_<n>.R chain <k> holdout`, then `combine holdout`, then `R/holdout_scores.R`.
 
 **Scoring given the species.** The models describe links among the species
 of a site-year. They say nothing about whether a species turns up on a
@@ -1516,13 +1517,13 @@ species level.
 ho_read <- function(f) read.csv(f) |>
   filter(model %in% names(ho_lab)) |>
   mutate(model = factor(ho_lab[model], levels = ho_lab))
-ho_sum <- ho_read("data/holdout_check/summary_conditional.csv")
-ho_unc <- ho_read("data/holdout_check/summary.csv")
-ho_pairs <- ho_read("data/holdout_check/pairs.csv")
+ho_sum <- ho_read(file.path(ho_dir, "summary_conditional.csv"))
+ho_unc <- ho_read(file.path(ho_dir, "summary.csv"))
+ho_pairs <- ho_read(file.path(ho_dir, "pairs.csv"))
 ho_cond <- filter(ho_pairs, both_caught)
-ho_counts <- setNames(as.integer(readLines("data/holdout_check/counts.txt")),
+ho_counts <- setNames(as.integer(readLines(file.path(ho_dir, "counts.txt"))),
                       c("dates", "records", "new_species", "pairs", "pairs_both", "records_both"))
-ho_h <- holdout_dates(spec)
+ho_h <- read_inputs(holdout = TRUE)$held |> transmute(SiteYear = network, Date = date)
 spec_train <- spec |> anti_join(ho_h, by = c("SiteYear", "Date"))
 ho_eff <- ho_cond |>
   left_join(count(spec_train, site_year = SiteYear, pollinator = GenusSpecies, name = "bee_n"),
@@ -1689,24 +1690,24 @@ ho_unc |>
 ## 9. Variants that did not make the cut
 
 Other models were fitted on the way to models 3 and 4 and scored on the
-same held-out dates. Their scripts are still in `R/`.
+same held-out dates. They are fitted with the scripts the analysis started with, kept in `R/variants/`.
 
-- **3a. Model 3 with bloom presence** (`ECO_FLORAL=1 R/reconstruct_metaweb.R`):
+- **3a. Model 3 with bloom presence** (`ECO_FLORAL=1 R/variants/reconstruct_metaweb.R`):
   the plant activity with the floral survey (end of this section).
-- **3b. No metaweb** (`R/reconstruct_abundance.R`): one block model per
+- **3b. No metaweb** (`R/variants/reconstruct_abundance.R`): one block model per
   site-year with abundance-driven detection, no co-occurrence and no
   learned density.
-- **3c. Pair strengths** (`R/reconstruct_metaweb_pair.R`): model 3 plus
+- **3c. Pair strengths** (`R/variants/reconstruct_metaweb_pair.R`): model 3 plus
   τ·η<sub>ij</sub> in log λ, a strength per species pair shared across
   site-years (η ~ N(0, 1) on 15 Gauss–Hermite nodes, summed out). This is
   model 4 fitted to recorded / not recorded instead of counts.
-- **3d. Date effects** (`R/reconstruct_metaweb_date.R`): model 3 plus
+- **3d. Date effects** (`R/variants/reconstruct_metaweb_date.R`): model 3 plus
   δ<sub>kt</sub> ~ N(0, ω²) in log λ, shared by every pair on a site and
   date; on a held-out date it is averaged over.
-- **3e. Pair strengths with bloom** (`ECO_FLORAL=1 R/reconstruct_metaweb_pair.R`):
+- **3e. Pair strengths with bloom** (`ECO_FLORAL=1 R/variants/reconstruct_metaweb_pair.R`):
   3c with bloom presence.
-- **4a. Model 4 with bloom** (`ECO_FLORAL=1 ECO_COUNTS=1 R/reconstruct_metaweb_pair.R`).
-- **Link penalty** (`R/reconstruct_penalty.R`): 3b with a fixed constant *c*
+- **4a. Model 4 with bloom** (`ECO_FLORAL=1 ECO_COUNTS=1 R/variants/reconstruct_metaweb_pair.R`).
+- **Link penalty** (`R/variants/reconstruct_penalty.R`): 3b with a fixed constant *c*
   subtracted from every pair's log-likelihood ratio.
 
 Variants 3b–3d ran at the default length (20,000 iterations), the others
@@ -1716,9 +1717,12 @@ extends, on the same pairs, with a 95% interval from resampling
 site-years.
 
 ```{r variants}
-var_dirs <- c(`2. Metaweb` = "reconstruction_metaweb_beta",
-              `3. Metaweb + abundance` = "reconstruction_metaweb",
-              `4. Interaction rates` = "reconstruction_metaweb_count",
+# the models come from R/model_<n>.R, the variants from the old scripts in R/variants/
+var_nw <- function(dir) if (grepl("^model_", dir)) read_model(dir)$networks else
+  read.csv(file.path("data", dir, "networks.csv"))
+var_dirs <- c(`2. Metaweb` = "model_2",
+              `3. Metaweb + abundance` = "model_3",
+              `4. Interaction rates` = "model_4",
               `3a. 3 + bloom` = "reconstruction_metaweb_floral",
               `3b. No metaweb` = "reconstruction_abundance",
               `3c. 3 + pair strengths` = "reconstruction_metaweb_pair",
@@ -1730,7 +1734,7 @@ var_ho <- c("Metaweb Beta", "Metaweb", "Metaweb + counts", "Metaweb + floral", "
 var_ref <- c(NA, "Metaweb Beta", "Metaweb", "Metaweb", "Metaweb", "Metaweb", "Metaweb",
              "Metaweb + pair", "Metaweb + counts")
 # per-pair log score differences, resampling site-years
-var_ls <- read.csv("data/holdout_check/pairs.csv") |>
+var_ls <- read.csv(file.path(ho_dir, "pairs.csv")) |>
   filter(both_caught) |>
   mutate(ls = y * log(p_cond) + (1 - y) * log1p(-p_cond)) |>
   select(model, site_year, plant, pollinator, ls) |>
@@ -1746,7 +1750,7 @@ var_diff <- function(a, b) {
   c(mean(x), quantile(bs, c(0.025, 0.975)))
 }
 var_tab <- bind_rows(lapply(seq_along(var_dirs), function(i) {
-  nw <- read.csv(file.path("data", var_dirs[i], "networks.csv"))
+  nw <- var_nw(var_dirs[i])
   m <- var_ho[i]; dfx <- var_diff(m, var_ref[i])
   tibble(Model = names(var_dirs)[i],
          ratio = sum(nw$links_expected) / sum(nw$links_observed),
@@ -1844,7 +1848,7 @@ quadrats laid along the transect. Kremen, M'Gonigle & Ponisio (2018,
 *Front. Ecol. Evol.* 6:170) used the number of quadrats in which a plant was
 flowering as its abundance. The bloom variants use only whether it was in
 any quadrat, as a fixed effect of the plant activity model
-(`ECO_FLORAL=1 R/abundance.R`), with a second one for dates without a
+(`ECO_FLORAL=1 R/variants/abundance.R`), with a second one for dates without a
 survey. The cover scores recorded with the quadrats are not on one scale
 across years and are not used.
 
@@ -1922,7 +1926,7 @@ a_plant_vis |>
 The survey is independent of the netting, so on a held-out date it is still
 known. That gives a direct test: for links known from the other dates of a
 site-year, how well does each covariate say whether the link is recorded on
-the held-out date? (`R/floral_vs_visitation.R`; a complementary log-log
+the held-out date? (`R/variants/floral_vs_visitation.R`; a complementary log-log
 regression on the known link × dates, with the bee's activity in every
 row.)
 
@@ -2060,68 +2064,31 @@ asl_get <- function(m, what = "slope") asl[[what]][asl$Model == m]
 
 ## 12. Reproducing
 
-Run from the repo root. The report reads the combined outputs of the four
-models, the variants of section 9, the held-out check and the floral check,
-so all must exist before it renders. Requires rgraphtool ≥ 0.7.2
-(`llr_block_state()`, branch `llr-state`).
+Run from the repo root. The models are fitted with the latentweb package
+(in `latentweb/`), which needs rgraphtool ≥ 0.8.0. Each model has one
+script that defines it and runs one chain per process.
 
 ```
-Rscript R/read_networks.R              # site-year graphs -> data/gt/
-Rscript R/independent_abundance.R      # floral surveys and pan traps -> data/independent/
-for h in 0 1; do                       # h = 1: held-out dates dropped
-  ECO_HOLDOUT=$h Rscript R/abundance.R               # visitation only -> data/abundance*/
-  ECO_FLORAL=1 ECO_HOLDOUT=$h Rscript R/abundance.R  # with bloom presence -> data/abundance_floral*/
-done
-
-# models 1-4, all dates and held-out
-for h in 0 1; do for k in 1 2 3 4; do
-  ECO_HOLDOUT=$h ECO_WORKERS=50 Rscript R/reconstruct_pooled.R chain $k &
-  ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_beta.R chain $k &
-  ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R chain $k &
-  ECO_ITER_SCALE=2 ECO_COUNTS=1 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R chain $k &
-done; done; wait
-for h in 0 1; do
-  ECO_HOLDOUT=$h Rscript R/reconstruct_pooled.R combine
-  ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_beta.R combine
-  ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R combine
-  ECO_ITER_SCALE=2 ECO_COUNTS=1 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R combine
-done
-
-# variants (section 9), all dates and held-out
-for h in 0 1; do for k in 1 2 3 4; do
-  for m in abundance metaweb_pair metaweb_date; do
-    ECO_HOLDOUT=$h ECO_WORKERS=50 Rscript R/reconstruct_$m.R chain $k &      # 3b, 3c, 3d
-  done
-  ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R chain $k &   # 3a
-  for c in 0 1; do                                                            # 3e, 4a
-    ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=$c ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R chain $k &
-  done
-done; done; wait
-for h in 0 1; do
-  for m in abundance metaweb_pair metaweb_date; do ECO_HOLDOUT=$h Rscript R/reconstruct_$m.R combine; done
-  ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb.R combine
-  for c in 0 1; do
-    ECO_FLORAL=1 ECO_ITER_SCALE=2 ECO_COUNTS=$c ECO_HOLDOUT=$h Rscript R/reconstruct_metaweb_pair.R combine
-  done
-done
-for c in 1 2 4 6; do for k in 1 2; do
-  ECO_HOLDOUT=1 ECO_SHORT=1 ECO_WORKERS=50 Rscript R/reconstruct_penalty.R chain $k $c &
-done; done; wait
-for c in 1 2 4 6; do ECO_HOLDOUT=1 ECO_SHORT=1 Rscript R/reconstruct_penalty.R combine $c; done
-
-Rscript R/holdout_check.R
-Rscript R/floral_vs_visitation.R
-Rscript R/penalty_scan.R              # after the held-out check
+Rscript R/activity.R                   # records and activities -> data/activity/
+for m in 1 2 3 4; do for h in "" holdout; do for k in 1 2 3 4; do
+  Rscript R/model_$m.R chain $k $h &   # holdout: without the held-out dates
+done; done; done; wait
+for m in 1 2 3 4; do for h in "" holdout; do
+  Rscript R/model_$m.R combine $h      # -> data/model_<m>[_holdout]/results.rds
+done; done
+Rscript R/holdout_scores.R             # -> data/holdout/
 Rscript -e 'rmarkdown::render("reports/latent_networks.Rmd")'
 ```
 
-`ECO_WORKERS` sets the fork workers of the per-site-year samplers
-(`reconstruct_pooled.R`, `reconstruct_abundance.R`; default 100); the
-metaweb models run in one process per chain. `ECO_ITER_SCALE=2` doubles the
-burn-in and sampling of the metaweb scripts and must be given to their
-`combine` as well. `ECO_COUNTS=1` fits `reconstruct_metaweb_pair.R` to
-specimen counts (model 4, into `data/reconstruction_metaweb_count*`).
-Approximate times per chain: model 1, 24 min at 100 workers; model 2,
-12 min; model 3, 50 min; model 4, 110 min; variants 3e and 4a, 85 and
-110 min. `./run_all.sh` runs all of the
-above in order.
+`./run_all.sh` runs the above in order. A chain of model 1 spreads its
+site-years over `ECO_WORKERS` forked workers (default 8). The other models
+use one core per chain. `R/results.R` reads the fits back with the names
+used here (`read_model("model_3")`).
+
+The report also reads the variants of section 9, the link-penalty scan and
+the floral check, so those must exist before it renders. They are fitted
+with the old scripts, which source one another and switch behaviour through
+environment variables (`ECO_HOLDOUT`, `ECO_FLORAL`, `ECO_COUNTS`,
+`ECO_ITER_SCALE`): `R/variants/run_variants.sh` runs them all and writes
+their held-out scores to `data/holdout_check/`, from where
+`R/holdout_scores.R` adds them to its tables.

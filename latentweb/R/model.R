@@ -50,44 +50,33 @@ detect_beta <- function() structure(list(type = "beta", pair_strength = FALSE, c
 #'   sigma^2)`), or `"overlap"`, which adds the seasonal overlap of the two
 #'   species (`+ r1 log O_kij`) and needs activities.
 #' @param sharing `"metaweb"`: one network of possible interactions with a
-#'   nested block model, shared by all networks. (`"none"`, a separate block
-#'   model per network, is planned.)
+#'   nested block model, shared by all networks. `"none"`: a separate nested
+#'   block model per network, which is then the whole prior of a link, so
+#'   `cooccurrence` is not used and pair strengths are not available.
 #' @return An object of class `latent_model`.
-#' @seealso [model_1()] to [model_4()] for the nested sequence.
+#' @examples
+#' # pooled Beta detection, a block model per network
+#' latent_model(detect_beta(), sharing = "none")
+#' # the same detection with a shared metaweb
+#' latent_model(detect_beta(), "density")
+#' # activity-driven detection and co-occurrence from seasonal overlap
+#' latent_model(detect_rate(), "overlap")
+#' # pair strengths fitted to specimen counts: weighted latent networks
+#' latent_model(detect_rate(pair_strength = TRUE, counts = TRUE), "overlap")
+#' # the pair strength as the weight of the metaweb link
+#' latent_model(detect_rate(weights = TRUE, counts = TRUE), "overlap")
 #' @export
 latent_model <- function(detection = detect_rate(TRUE, TRUE), cooccurrence = c("overlap", "density"),
                          sharing = c("metaweb", "none")) {
   stopifnot(inherits(detection, "lw_detection"))
   m <- list(detection = detection, cooccurrence = match.arg(cooccurrence), sharing = match.arg(sharing))
+  if (m$sharing == "none") {
+    if (detection$pair_strength || isTRUE(detection$weights)) stop("pair strengths and metaweb weights need a metaweb")
+    m$cooccurrence <- "density"
+  }
   m$needs_activity <- detection$type == "rate" || m$cooccurrence == "overlap"
   structure(m, class = "latent_model")
 }
-
-#' The nested sequence of models
-#'
-#' 1. Pooled Beta detection, a block model per network (not yet in the sampler).
-#' 2. A shared metaweb, pooled Beta detection, a density per network.
-#' 3. Model 2 with co-occurrence from seasonal overlap and detection driven
-#'    by the activity of the two species on each date.
-#' 4. Model 3 with a strength per species pair, fitted to specimen counts:
-#'    weighted latent networks.
-#' 5. Model 4 with the pair strength as the integer weight of the metaweb
-#'    link, under the block model: a weighted metaweb.
-#' @return A [latent_model()].
-#' @export
-model_1 <- function() latent_model(detect_beta(), "density", "none")
-#' @rdname model_1
-#' @export
-model_2 <- function() latent_model(detect_beta(), "density", "metaweb")
-#' @rdname model_1
-#' @export
-model_3 <- function() latent_model(detect_rate(), "overlap", "metaweb")
-#' @rdname model_1
-#' @export
-model_4 <- function() latent_model(detect_rate(pair_strength = TRUE, counts = TRUE), "overlap", "metaweb")
-#' @rdname model_1
-#' @export
-model_5 <- function() latent_model(detect_rate(counts = TRUE, weights = TRUE), "overlap", "metaweb")
 
 #' @export
 print.latent_model <- function(x, ...) {
@@ -98,7 +87,8 @@ print.latent_model <- function(x, ...) {
            if (d$counts) ", specimen counts (negative binomial)" else ", recorded / not recorded")
   cat("<latent_model>\n  sharing:      ", if (x$sharing != "metaweb") "a block model per network" else
     if (isTRUE(d$weights)) "weighted metaweb with a nested block model" else "metaweb with a nested block model",
-      "\n  co-occurrence:", if (x$cooccurrence == "overlap") "network density + seasonal overlap" else "network density",
+      "\n  co-occurrence:", if (x$sharing != "metaweb") "none (the block model is the prior of a link)" else
+        if (x$cooccurrence == "overlap") "network density + seasonal overlap" else "network density",
       "\n  detection:    ", det, "\n")
   invisible(x)
 }

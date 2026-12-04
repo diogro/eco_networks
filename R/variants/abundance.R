@@ -16,11 +16,11 @@
 #         + (1 | site_year) + (1 | species:site) + (1 | species:site_year)
 #         + (1 | observation)                          overdispersion
 # With ECO_FLORAL=1 the plant model also has the floral quadrat survey of the
-#   date (data/independent/, from R/independent_abundance.R) as fixed effects:
+#   date (data/independent/, from R/variants/independent_abundance.R) as fixed effects:
 #     fl_in    bloom presence: the plant was flowering in at least one quadrat
 #     fl_none  no survey for the date
 #   The baseline is a surveyed date with the plant in no quadrat. Only
-#   presence is used: the number of quadrats adds little (R/floral_vs_visitation.R),
+#   presence is used: the number of quadrats adds little (R/variants/floral_vs_visitation.R),
 #   and the number laid and the cover-score scale changed between years
 #   without being recorded. The survey is independent of the netting, so
 #   held-out dates keep theirs. Output goes to data/abundance_floral/.
@@ -31,17 +31,17 @@
 #
 # Output (data/abundance/): bee_activity.csv, plant_activity.csv (one row per
 #   species x site-year x date of the pool), fits.rds (model summaries).
-# With ECO_HOLDOUT=1 the held-out dates (R/holdout.R) are left out of the fit
+# With ECO_HOLDOUT=1 the held-out dates (R/variants/holdout.R) are left out of the fit
 #   and of the species pools, but their activity is still predicted (held_out
 #   column), into data/abundance_holdout/.
-# Usage: Rscript R/abundance.R
+# Usage: Rscript R/variants/abundance.R
 
 suppressPackageStartupMessages({
   library(dplyr)
   library(lme4)
 })
 
-source("R/holdout.R")
+source("R/variants/holdout.R")
 spec <- load_spec(holdout = FALSE)   # spec: all dates, for prediction
 spec_fit <- load_spec()              # without held-out dates if ECO_HOLDOUT=1
 

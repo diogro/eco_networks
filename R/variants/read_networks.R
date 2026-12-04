@@ -26,9 +26,9 @@
 # visits / n_detected / n_dates.
 #
 # With ECO_HOLDOUT=1 the networks are built without the held-out dates
-# (R/holdout.R) and the check against the published topology is skipped.
+# (R/variants/holdout.R) and the check against the published topology is skipped.
 #
-# Usage: source("R/read_networks.R") gives `nets_rgt` (named list of graphs)
+# Usage: source("R/variants/read_networks.R") gives `nets_rgt` (named list of graphs)
 # and `net_meta` (one row per site-year). Run as a script to also write
 # data/gt/<Site.Year>.gt.gz and data/gt/net_meta.csv.
 
@@ -40,7 +40,7 @@ suppressPackageStartupMessages({
 status_labels <- c(maturing = "assembling", mature = "mature",
                    control = "unrestored")
 
-source("R/holdout.R")
+source("R/variants/holdout.R")
 spec <- load_spec()   # without the held-out dates if ECO_HOLDOUT=1
 load("data/all_networks_years_2020.Rdata")   # nets (published weights)
 # plant synonyms merged as in the specimen table (R/plant_names.R)

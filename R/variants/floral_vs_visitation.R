@@ -1,5 +1,5 @@
 # Do the floral quadrat surveys say when a known link gets recorded, beyond
-# what the plant activity model (R/abundance.R) already says? Compared for the
+# what the plant activity model (R/variants/abundance.R) already says? Compared for the
 # plant activity without the surveys (data/abundance) and with bloom presence
 # from them (data/abundance_floral, ECO_FLORAL=1). Also: is bloom presence
 # enough, or does the number of quadrats matter, and can netting on the other
@@ -13,10 +13,10 @@
 # _holdout versions.
 # Output (data/holdout_check/): floral_status.csv (share of known links
 #   recorded, by floral status of the plant), floral_check.csv (scores).
-# Usage: Rscript R/floral_vs_visitation.R
+# Usage: Rscript R/variants/floral_vs_visitation.R
 
 suppressPackageStartupMessages({library(dplyr); library(tidyr)}); options(width = 170)
-source("R/holdout.R"); spec <- load_spec(FALSE)
+source("R/variants/holdout.R"); spec <- load_spec(FALSE)
 fl <- read.csv("data/independent/floral_cover.csv")
 sd <- read.csv("data/independent/site_dates.csv")
 

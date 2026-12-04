@@ -11,7 +11,8 @@ network_summary(fit)
 }
 \value{
 One row per network: pairs, links observed and expected, the
-between-chain sd of the expected number, and \code{u}, its logit density.
+between-chain sd of the expected number, and with a metaweb \code{u}, its
+logit density.
 }
 \description{
 Networks: observed and expected links

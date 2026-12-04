@@ -221,16 +221,18 @@ band_shared <- "#eaf2fc"; band_local <- "#f4f4f4"
 ```
 
 ```{r data}
-source("R/holdout.R")
-spec <- load_spec(holdout = FALSE)
+source("R/results.R")
+spec <- load_spec()
+# the four fits (R/model_1.R to R/model_4.R) and the posterior medians of their parameters
+fits <- lapply(c(m1 = "model_1", m2 = "model_2", m3 = "model_3", m4 = "model_4"), read_model)
 med_of <- function(f) {
-  x <- read.csv(f) |> filter(kept)
+  x <- f$params |> filter(kept)
   sapply(x[, sapply(x, is.numeric)], median)
 }
-m1 <- med_of("data/reconstruction_pooled/hyper.csv")
-m2 <- med_of("data/reconstruction_metaweb_beta/params.csv")
-m3 <- med_of("data/reconstruction_metaweb/params.csv")
-m4 <- med_of("data/reconstruction_metaweb_count/params.csv")
+m1 <- med_of(fits$m1)
+m2 <- med_of(fits$m2)
+m3 <- med_of(fits$m3)
+m4 <- med_of(fits$m4)
 q <- 1e-4
 ```
 
@@ -547,7 +549,7 @@ $$
 $$
 
 Each site-year in which the pair had a good chance and was not recorded adds a negative term.
-rgraphtool's `llr_block_state()` takes these ratios directly as the measurement model of $M$.
+rgraphtool takes these ratios directly as the measurement model of $M$ (a `"binary"` measurement of its `latent_poisson_block_state()`).
 
 ```{r fig-m2-dag, fig.height = 5.4, fig.width = 9.5}
 m2_nodes <- tribble(
@@ -572,8 +574,8 @@ In the data, the metaweb probability of a never-recorded pair falls with the num
 
 ```{r fig-m2-real, fig.height = 4}
 mw_real <- bind_rows(
-  read.csv("data/reconstruction_metaweb_beta/metaweb.csv") |> mutate(Model = "2. Metaweb"),
-  read.csv("data/reconstruction_metaweb/metaweb.csv") |> mutate(Model = "3. Metaweb + abundance")) |>
+  fits$m2$metaweb |> mutate(Model = "2. Metaweb"),
+  fits$m3$metaweb |> mutate(Model = "3. Metaweb + abundance")) |>
   filter(n_networks > 0, n_recorded == 0) |>
   mutate(shared = cut(n_networks, c(0, 1, 2, 4, 8, 16, Inf),
                       labels = c("1", "2", "3–4", "5–8", "9–16", "> 16"))) |>
@@ -614,8 +616,9 @@ where doy is the day of year and the $\gamma$ terms are random effects, the spec
 The activity is the fitted expected count, without the observation-level noise.
 
 ```{r fig-activity, fig.height = 4.4, fig.width = 10}
-bee_a <- read.csv("data/abundance/bee_activity.csv")
-plant_a <- read.csv("data/abundance/plant_activity.csv")
+act <- read_activity()   # R/activity.R
+bee_a <- act$bee
+plant_a <- act$plant
 ex_sy <- bee_a |> distinct(site_year, Date) |> count(site_year) |>
   filter(n == max(n)) |> slice(1) |> pull(site_year)
 top3 <- function(d) d |> filter(site_year == ex_sy) |> group_by(species) |>
@@ -711,7 +714,7 @@ ggplot(det_c, aes(bee, d, colour = plant)) +
 For one recorded pair through a season, the detection probability rises and falls with the two activities, and the records fall on the dates with high detection.
 
 ```{r fig-season, fig.height = 4.6}
-dd3 <- readRDS("data/reconstruction_metaweb/dyad_dates.rds")
+dd3 <- fits$m3$dates
 ex_pair <- dd3 |> filter(site_year == ex_sy) |>
   mutate(d = 1 - exp(-exp(m3[["b0"]] + m3[["b1"]] * za + m3[["b2"]] * zb))) |>
   group_by(plant, pollinator) |>
@@ -877,7 +880,7 @@ p_tw + p_ts
 The real data show the same pattern in one site-year drawn on one colour scale, where the inferred but unrecorded links outnumber the recorded ones and are much weaker.
 
 ```{r fig-m4-real, fig.height = 5, fig.width = 11}
-m4p <- read.csv("data/reconstruction_metaweb_count/pairs.csv")
+m4p <- fits$m4$pairs
 m4_sy <- m4p |> group_by(site_year) |>
   summarise(n_sp = n_distinct(plant) + n_distinct(pollinator), rec = sum(n_detected > 0), .groups = "drop") |>
   filter(n_sp >= 14, n_sp <= 20, rec >= 12) |> slice_max(rec, n = 1, with_ties = FALSE) |> pull(site_year)

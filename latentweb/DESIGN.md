@@ -12,13 +12,26 @@ The package keeps the models and replaces the plumbing, so that a fit on new dat
 |---|---|---|
 | Records | `visits()`, `hold_out_dates()` | `read_networks.R`, `holdout.R`, column names hard-coded everywhere |
 | Activity | `fit_activity()`, `as_activity()` | `abundance.R` |
-| Model | `latent_model()`, `detect_beta()`, `detect_rate()`, `model_1()` … `model_5()` | one script per model, `ECO_COUNTS` |
+| Model | `latent_model()`, `detect_beta()`, `detect_rate()` | one sampler script per model, `ECO_COUNTS` |
 | Fit | `fit_latent()`, `c()` on fits | `reconstruct_metaweb*.R` chain / combine, `run_all.sh` |
 | Results | `local_links()`, `metaweb_links()`, `network_summary()`, `parameters()` | `pairs.csv`, `metaweb.csv`, `networks.csv`, `params.csv` |
 | Validation | `predict_dates()`, `score_heldout()` | `holdout_check.R` |
 
 Everything is passed as objects.
 No function reads an environment variable or a fixed path.
+
+The package does not name or number models.
+The numbers used below are those of the hedgerow analysis, which defines each model in its own script (`R/model_<n>.R` of the repository):
+
+| Analysis | `latent_model()` |
+|---|---|
+| 1. Pooled Beta | `detect_beta()`, `sharing = "none"` |
+| 2. Metaweb | `detect_beta()`, `"density"` |
+| 3. Metaweb + abundance | `detect_rate()`, `"overlap"` |
+| 4. Interaction rates | `detect_rate(pair_strength = TRUE, counts = TRUE)`, `"overlap"` |
+| 5. Weighted metaweb | `detect_rate(weights = TRUE, counts = TRUE)`, `"overlap"` |
+| Variant 3b | `detect_rate()`, `sharing = "none"` |
+| Variant 3c | `detect_rate(pair_strength = TRUE)`, `"overlap"` |
 
 ## One sampler, pluggable detection
 
@@ -51,11 +64,22 @@ On the hedgerow data, with the activities of `data/abundance/`:
 
 - the local-pair table is identical (11,462 pairs, overlaps equal to 4e-16),
 - the model 4 log-likelihood ratios of the 3,875 metaweb pairs at the initial parameters agree to 1e-12,
-- `hold_out_dates()` picks the same 57 dates as `R/holdout.R`,
+- `hold_out_dates()` picks the same 57 dates as `R/variants/holdout.R`,
 - `fit_activity()` reproduces the scripts' activities to a relative difference of 3e-5,
 - full-length model 4 (4 chains, 20,000 + 20,000 iterations), on all dates and on the held-out data, reproduces the script fit: every parameter's posterior median and 95% interval agree within Monte Carlo error (e.g. tau 0.931 [0.863, 1.006] against 0.931 [0.862, 1.006]), local link probabilities correlate at 0.99 with a mean absolute difference of 0.017 (the script's median between-chain range is 0.037), log rates correlate at 0.999, and the held-out log score given the species is -0.5207 against -0.5205.
 
-Models 2 and 3 have only been run for 600 iterations with the package.
+
+## Model 1: a block model per network
+
+With `sharing = "none"` there is no metaweb, and every network has its own nested block model (`run_chain_none()`, `R/sampler_none.R`).
+The block model is then the whole prior of a link, so there is no co-occurrence term, and pair strengths are not available.
+Any detection module without a pair strength works: `detect_beta()` gives model 1 and `detect_rate()` the old variant 3b.
+The networks share only the detection parameters, so their states can be updated in parallel, and `control$workers` spreads them over forked processes that keep the states between iterations.
+Link probabilities are averages of the sampled links.
+
+These states are rgraphtool's `llr_block_state()`, a simple graph, and not the latent Poisson state of the metaweb.
+With a measurement that only says link or no link, the multiplicity of a link is not identified by the data, and in networks of a few species it grew without bound (above 10^5 after a few hundred sweeps in a 6 x 7 network), which also made the heat-bath updates slow.
+The metaweb does not show this, but its multiplicities under a `"binary"` measurement have not been traced.
 
 ## The block model comes from rgraphtool
 
@@ -66,30 +90,32 @@ After the switch, one chain of model 4 for 1,000 + 1,000 iterations gave the ful
 
 ## Model 5: a weighted metaweb (experimental)
 
-`model_5()` is model 4 with the pair strength replaced by the integer weight `w` of the metaweb link, so that a link yields specimens at rate `exp(b0 + b1 za + b2 zb) * w`.
+Model 5 is model 4 with the pair strength replaced by the integer weight `w` of the metaweb link, so that a link yields specimens at rate `exp(b0 + b1 za + b2 zb) * w`.
 The nested block model is then a prior on the weights as well as on the links, and the strength of a pair borrows from the pairs of the same groups, where model 4 draws every strength from one log-normal distribution.
 The measurement is `"table"`: the log-likelihood of each metaweb pair at `w = 0, ..., w_max`, with its local links summed out, and rgraphtool samples the weights with heat-bath updates.
 `edge_multiplicity_probabilities()` gives the conditional distribution of each weight for the Rao-Blackwellised rates and strengths.
 `metaweb_links()$strength` is the posterior mean weight given a link, and the trace has `mean_weight` and `max_weight` over the pairs that co-occur somewhere.
 
-One chain of 1,000 + 1,000 iterations on the hedgerow data (0.23 s per iteration) is all that has been run, and the mean weight was still rising during warm-up, so these are first impressions:
+At full length on the hedgerow data (4 chains, 20,000 + 20,000 iterations, about 235 min per chain against 125 for model 4) the chains agree, with R-hat at most 1.04 for every traced quantity:
 
-- b1, b2, phi and r1 match model 4, and b0 drops from -3.4 to -4.1 as the weights take up the scale (mean weight about 5, largest 30, the cap, reached in under 0.01% of draws).
-- Local log rates correlate at 0.97 with model 4's, and the log strength of recorded pairs at 0.86.
-- A weight cannot go below one, so the weakest link is `exp(b0)` and weaker pairs are read as false records. *Convolvulus arvensis* x *Melissodes lupina* (recorded in 2 of the 57 networks where both occur, the lowest strength of model 4 at 0.08) has link probability 0 here against 0.95 in model 4.
+- b1, b2, phi and r1 match model 4, and b0 drops from -3.41 to -4.39 as the weights take up the scale (mean weight 4.6).
+- Local log rates correlate at 0.97 with model 4's, and the log strength of recorded pairs at 0.88.
+- The held-out log score given the species is -0.531 against -0.521 for model 4, a paired difference of -0.010 (standard error 0.005) over 552 pair-dates. Model 5 predicts slightly worse.
+- A weight cannot go below one, so the weakest link is `exp(b0)` and weaker pairs are read as false records. *Convolvulus arvensis* x *Melissodes lupina* has link probability 0.02 here against 0.95 in model 4.
+- The largest weight among co-occurring pairs sits at 29 or 30, the cap, in most iterations. These are unrecorded pairs drawing from the prior, and the largest posterior mean weight of a recorded pair is 15.
 - Pairs that co-occur nowhere have no data and no cap, and their weights are prior draws (up to about 100).
 
-Before it is used: a full-length run with several chains, the held-out score against model 4, and a decision on the resolution at the low end (a larger `w_max` with a lower `b0`, or a rate that grows more slowly than `w`).
+Model 4 therefore stays the model for the results (decided 3 December 2026).
+Making model 5 competitive would need a finer resolution at the low end (a larger `w_max` with a lower `b0`, or a rate that grows more slowly than `w`).
 
 ## Not yet in the package
 
-1. **Model 1** (`sharing = "none"`, a block model per network). The specification exists and `fit_latent()` stops with a message. It needs one rgraphtool state per network, as in `reconstruct_pooled.R`.
-2. **Covariates in the activity model** (the floral surveys of variants 3a, 3e, 4a). For now such activities are fitted outside and passed with `as_activity()`.
-3. **Variants 3b and 3d and the link-penalty scan.**
-4. **Plots.** The explainer's `draw_bip()` and `rgt_weighted()` and rgraphtool's hierarchy and matrix views should become `plot()` methods of a fit.
-5. **Bootstrap comparison of models** on held-out dates (paired differences by network).
-6. **Convergence summaries** (R-hat, effective sample size) in `print()`.
-7. **Speed.** The sampler is the scripts' code. Model 4 computes the likelihood at all 15 nodes twice per iteration, and reusing it is the first thing to try.
+1. **Covariates in the activity model** (the floral surveys of variants 3a, 3e, 4a). For now such activities are fitted outside and passed with `as_activity()`.
+2. **Variant 3d and the link-penalty scan.** Variant 3b is `latent_model(detect_rate(), sharing = "none")`, not yet run at full length.
+3. **Plots.** The explainer's `draw_bip()` and `rgt_weighted()` and rgraphtool's hierarchy and matrix views should become `plot()` methods of a fit.
+4. **Bootstrap comparison of models** on held-out dates (paired differences by network).
+5. **Convergence summaries** (R-hat, effective sample size) in `print()`.
+6. **Speed.** The sampler is the scripts' code. Model 4 computes the likelihood at all 15 nodes twice per iteration, and reusing it is the first thing to try.
 
 ## Open decisions
 
@@ -97,4 +123,4 @@ Before it is used: a full-length run with several chains, the held-out score aga
 - **Dependencies.** The package uses base R, lme4 and rgraphtool only, and returns plain data frames.
 - **Chains.** `fit_latent()` forks one process per chain. For one process per chain on a cluster, run `fit_latent(..., chain_ids = k)` in each and combine with `c()`.
 - **Stored draws.** A fit keeps link probabilities for every `store_every`-th iteration for prediction, which dominates its size at full length (about 10 MB in memory per 100 stored draws per chain here).
-- **Scripts.** Once full-length runs agree, `R/reconstruct_metaweb*.R` and `run_all.sh` can call the package or be retired.
+- **Scripts.** The analysis now calls the package: `R/model_1.R` to `R/model_5.R` each define a model and run it through `R/run_model.R`. The scripts the analysis started with are kept in `R/variants/` for the fits the package does not cover.
