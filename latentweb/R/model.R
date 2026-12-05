@@ -20,19 +20,51 @@
 #' from the pairs of the same groups (rgraphtool's
 #' `latent_poisson_block_state()`). It replaces `pair_strength`.
 #'
+#' `allocation` (experimental) divides a pollinator's rate among the plants
+#' of the network. Every plant of the network is available on every date,
+#' weighted by its activity, and the share of plant i on date t of network k
+#' is `s_kit = a_it^b2 / sum_i' a_i't^b2` (plant activities `a`), the sum
+#' over all the plants of the network.
+#' With `"share"`,
+#' `log lambda = b0 + b1 z(log pollinator activity) + log s_kit (+ tau * eta)`,
+#' so the rates of a pollinator over all the plants of a network sum to
+#' `exp(b0 + b1 z(...))` times the share-weighted mean of `exp(tau * eta)`,
+#' whatever the number of plants. The pair strengths of the other plants
+#' enter the denominator at their prior mean, `exp(tau^2 / 2)`, a constant
+#' absorbed by `b0`, and the denominator runs over all the plants, linked or
+#' not. The likelihood therefore stays a product over the pairs and the
+#' sampler is the same, exact, as without allocation. The price is that a
+#' pollinator's rates over its *linked* plants add up to its rate
+#' `exp(b0 + b1 z(...))` only in expectation over the strengths and when it
+#' is linked to all of them: a pollinator linked to few of many plants
+#' collects less.
+#' With `"dilution"`, the log denominator is a covariate with its own slope:
+#' `log lambda = b0 + b1 z(...) + b2 z(...) - g (D_kt - mean D) (+ tau * eta)`,
+#' with `D_kt = log sum_i' exp(b2 z(log a_i't))` and its mean taken over the
+#' pair-dates the model is fitted to, so that `g = 0` is the model
+#' without allocation and `g = 1` is `"share"` (with `b0` shifted), and the
+#' data say how far a pollinator's rate is divided among the plants available.
+#' Prior `g ~ N(0, prior_sd^2)`.
+#'
 #' @param pair_strength Give every species pair its own strength?
 #' @param counts Fit specimen counts instead of recorded / not recorded?
 #' @param nodes Gauss-Hermite nodes for the pair strength.
 #' @param weights Make the metaweb weighted, with the weight as pair strength?
 #' @param w_max The largest metaweb weight.
+#' @param allocation `"none"`, `"share"` or `"dilution"`: how a pollinator's
+#'   rate depends on the other plants of the network on the date (see Details).
 #' @return A detection specification for [latent_model()].
 #' @export
-detect_rate <- function(pair_strength = FALSE, counts = FALSE, nodes = 15L, weights = FALSE, w_max = 30L) {
+detect_rate <- function(pair_strength = FALSE, counts = FALSE, nodes = 15L, weights = FALSE, w_max = 30L,
+                        allocation = c("none", "share", "dilution")) {
   weights <- isTRUE(weights)
+  allocation <- match.arg(allocation)
   if (weights && isTRUE(pair_strength)) stop("`weights` replaces `pair_strength`: choose one")
-  structure(list(type = "rate", pair_strength = isTRUE(pair_strength), counts = isTRUE(counts),
-                 nodes = if (isTRUE(pair_strength)) as.integer(nodes) else 1L,
-                 weights = weights, w_max = as.integer(w_max)), class = "lw_detection")
+  structure(c(list(type = "rate", pair_strength = isTRUE(pair_strength), counts = isTRUE(counts),
+                   nodes = if (isTRUE(pair_strength)) as.integer(nodes) else 1L,
+                   weights = weights, w_max = as.integer(w_max)),
+              # absent without an allocation, so that such a model is the one fitted before it existed
+              if (allocation != "none") list(allocation = allocation)), class = "lw_detection")
 }
 
 #' @rdname detect_rate
@@ -65,6 +97,8 @@ detect_beta <- function() structure(list(type = "beta", pair_strength = FALSE, c
 #' latent_model(detect_rate(pair_strength = TRUE, counts = TRUE), "overlap")
 #' # the pair strength as the weight of the metaweb link
 #' latent_model(detect_rate(weights = TRUE, counts = TRUE), "overlap")
+#' # each pollinator's rate divided among the plants of the network (experimental)
+#' latent_model(detect_rate(pair_strength = TRUE, counts = TRUE, allocation = "share"), "overlap")
 #' @export
 latent_model <- function(detection = detect_rate(TRUE, TRUE), cooccurrence = c("overlap", "density"),
                          sharing = c("metaweb", "none")) {
@@ -84,6 +118,8 @@ print.latent_model <- function(x, ...) {
   det <- if (d$type == "beta") "pooled Beta missed-link rate" else
     paste0("activity-driven rate", if (d$pair_strength) sprintf(" + pair strength (%d nodes)", d$nodes),
            if (isTRUE(d$weights)) sprintf(" x metaweb weight (up to %d)", d$w_max),
+           switch(allocation_of(d), none = NULL, share = ", divided among the plants (share)",
+                  dilution = ", diluted by the plants available"),
            if (d$counts) ", specimen counts (negative binomial)" else ", recorded / not recorded")
   cat("<latent_model>\n  sharing:      ", if (x$sharing != "metaweb") "a block model per network" else
     if (isTRUE(d$weights)) "weighted metaweb with a nested block model" else "metaweb with a nested block model",

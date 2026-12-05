@@ -10,7 +10,8 @@ detect_rate(
   counts = FALSE,
   nodes = 15L,
   weights = FALSE,
-  w_max = 30L
+  w_max = 30L,
+  allocation = c("none", "share", "dilution")
 )
 
 detect_beta()
@@ -25,6 +26,9 @@ detect_beta()
 \item{weights}{Make the metaweb weighted, with the weight as pair strength?}
 
 \item{w_max}{The largest metaweb weight.}
+
+\item{allocation}{\code{"none"}, \code{"share"} or \code{"dilution"}: how a pollinator's
+rate depends on the other plants of the network on the date (see Details).}
 }
 \value{
 A detection specification for \code{\link[=latent_model]{latent_model()}}.
@@ -49,4 +53,30 @@ metaweb is a weighted network: the nested block model is a prior on the
 weights as well as on the links, so that the strength of a pair borrows
 from the pairs of the same groups (rgraphtool's
 \code{latent_poisson_block_state()}). It replaces \code{pair_strength}.
+
+\code{allocation} (experimental) divides a pollinator's rate among the plants
+of the network. Every plant of the network is available on every date,
+weighted by its activity, and the share of plant i on date t of network k
+is \verb{s_kit = a_it^b2 / sum_i' a_i't^b2} (plant activities \code{a}), the sum
+over all the plants of the network.
+With \code{"share"},
+\verb{log lambda = b0 + b1 z(log pollinator activity) + log s_kit (+ tau * eta)},
+so the rates of a pollinator over all the plants of a network sum to
+\verb{exp(b0 + b1 z(...))} times the share-weighted mean of \code{exp(tau * eta)},
+whatever the number of plants. The pair strengths of the other plants
+enter the denominator at their prior mean, \code{exp(tau^2 / 2)}, a constant
+absorbed by \code{b0}, and the denominator runs over all the plants, linked or
+not. The likelihood therefore stays a product over the pairs and the
+sampler is the same, exact, as without allocation. The price is that a
+pollinator's rates over its \emph{linked} plants add up to its rate
+\verb{exp(b0 + b1 z(...))} only in expectation over the strengths and when it
+is linked to all of them: a pollinator linked to few of many plants
+collects less.
+With \code{"dilution"}, the log denominator is a covariate with its own slope:
+\verb{log lambda = b0 + b1 z(...) + b2 z(...) - g (D_kt - mean D) (+ tau * eta)},
+with \verb{D_kt = log sum_i' exp(b2 z(log a_i't))} and its mean taken over the
+pair-dates the model is fitted to, so that \code{g = 0} is the model
+without allocation and \code{g = 1} is \code{"share"} (with \code{b0} shifted), and the
+data say how far a pollinator's rate is divided among the plants available.
+Prior \code{g ~ N(0, prior_sd^2)}.
 }

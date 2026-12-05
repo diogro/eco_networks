@@ -91,7 +91,7 @@ run_chain <- function(chain, X, model, ctl) {
     if (mw_weights) {
     } else if (G > 1L) {
       Pd <- Pg
-      Pd[!M_mw, ] <- matrix(gh$w, sum(!M_mw), G, byrow = TRUE)
+      if (any(!M_mw)) Pd[!M_mw, ] <- matrix(gh$w, sum(!M_mw), G, byrow = TRUE)
       cum <- Pd %*% upper.tri(diag(G), diag = TRUE)
       node <- pmin(rowSums(cum < stats::runif(n_mw) * cum[, G]) + 1L, G)
     } else node <- rep(1L, n_mw)

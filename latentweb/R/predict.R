@@ -81,3 +81,44 @@ score_heldout <- function(fit, test, activity = NULL) {
     n_both_caught = sum(bc), expected_given_species = sum(d$p_cond[bc]),
     log_score_given_species = ls(d$p_cond[bc], d$recorded[bc])))
 }
+
+#' Stored posterior draws
+#'
+#' The links, pair strengths and parameters of the draws a fit stores for
+#' prediction, with the rate the model gives a link on every pair-date it was
+#' fitted to. What a posterior predictive check needs, computed by the
+#' model's own detection module, so it holds for every detection model.
+#'
+#' @param fit A `latent_fit` with stored draws (`store_every > 0`).
+#' @param chain,draw Vectors of the same length: the position of a chain in
+#'   `fit$chains`, and the index of a stored draw in it (1 to
+#'   `fit$chains[[chain]]$store$i`). By default every stored draw.
+#' @param FUN Applied to each draw, to keep only what is needed of it.
+#' @return A list with the value of `FUN` for every draw. A draw is a list
+#'   with `chain`, `draw`, `par` (the parameters on their natural scale),
+#'   `p_link` (per local pair, the probability of a link given the draw's pair
+#'   strength, metaweb and parameters; the rows of [local_links()]), and, for
+#'   rate models, `rate`: the expected specimens per date given a link, one
+#'   per pair-date the model was fitted to (the rows of `fit$data$dd`: local
+#'   pair `dyad`, `date`, specimens `n`).
+#' @export
+posterior_draws <- function(fit, chain = NULL, draw = NULL, FUN = identity) {
+  if (is.null(chain)) {
+    ns <- vapply(fit$chains, function(ch) ch$store$i, 0L)
+    chain <- rep(seq_along(ns), ns); draw <- sequence(ns)
+  }
+  stopifnot(length(chain) == length(draw))
+  X <- fit$data; loc <- X$loc; dd <- X$dd
+  det <- build_detection(fit$model$detection, X, fit$control)
+  new <- if (!is.null(det$rate)) data.frame(network = loc$network[dd$dyad], date = dd$date,
+                                            plant = loc$plant[dd$dyad], za = dd$za, zb = dd$zb,
+                                            stringsAsFactors = FALSE)
+  mw <- loc$mw[dd$dyad]
+  lapply(seq_along(chain), function(r) {
+    s <- fit$chains[[chain[r]]]$store; j <- draw[r]
+    if (j < 1L || j > s$i) stop("draw ", j, " is not stored in chain ", chain[r])
+    out <- list(chain = chain[r], draw = j, par = s$nat[j, ], p_link = s$pA[, j])
+    if (!is.null(new)) out$rate <- det$rate(out$par, if (is.null(s$node)) 0 else det$nodes$x[s$node[mw, j]], new)
+    FUN(out)
+  })
+}

@@ -41,7 +41,11 @@ latent_model(detection = detect_rate(pair_strength = TRUE, counts = TRUE),   # o
 
 `detect_rate(weights = TRUE, counts = TRUE)` makes the metaweb weighted, with the weight of a link as the pair's strength (experimental).
 
+`detect_rate(pair_strength = TRUE, counts = TRUE, allocation = "share")` divides each pollinator's rate on a date among the plants of the network, in proportion to their activity, so that a network's expected specimens do not grow with its number of plants (experimental). `allocation = "dilution"` estimates instead how far the rate is divided.
+
+`posterior_draws(fit)` returns the stored posterior draws (links, parameters, and the model's rate on every fitted pair-date), for posterior predictive checks.
+
 The package does not name or number particular models.
-The hedgerow analysis defines its five in `R/model_1.R` to `R/model_5.R` of this repository, which are worked examples.
+The hedgerow analysis defines its six in `R/model_1.R` to `R/model_6.R` of this repository, which are worked examples.
 
 See `DESIGN.md` for the structure of the package and what is still missing.

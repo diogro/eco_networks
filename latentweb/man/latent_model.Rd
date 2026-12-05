@@ -39,4 +39,6 @@ latent_model(detect_rate(), "overlap")
 latent_model(detect_rate(pair_strength = TRUE, counts = TRUE), "overlap")
 # the pair strength as the weight of the metaweb link
 latent_model(detect_rate(weights = TRUE, counts = TRUE), "overlap")
+# each pollinator's rate divided among the plants of the network (experimental)
+latent_model(detect_rate(pair_strength = TRUE, counts = TRUE, allocation = "share"), "overlap")
 }

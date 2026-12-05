@@ -15,7 +15,7 @@ The package keeps the models and replaces the plumbing, so that a fit on new dat
 | Model | `latent_model()`, `detect_beta()`, `detect_rate()` | one sampler script per model, `ECO_COUNTS` |
 | Fit | `fit_latent()`, `c()` on fits | `reconstruct_metaweb*.R` chain / combine, `run_all.sh` |
 | Results | `local_links()`, `metaweb_links()`, `network_summary()`, `parameters()` | `pairs.csv`, `metaweb.csv`, `networks.csv`, `params.csv` |
-| Validation | `predict_dates()`, `score_heldout()` | `holdout_check.R` |
+| Validation | `predict_dates()`, `score_heldout()`, `posterior_draws()` | `holdout_check.R` |
 
 Everything is passed as objects.
 No function reads an environment variable or a fixed path.
@@ -30,6 +30,7 @@ The numbers used below are those of the hedgerow analysis, which defines each mo
 | 3. Metaweb + abundance | `detect_rate()`, `"overlap"` |
 | 4. Interaction rates | `detect_rate(pair_strength = TRUE, counts = TRUE)`, `"overlap"` |
 | 5. Weighted metaweb | `detect_rate(weights = TRUE, counts = TRUE)`, `"overlap"` |
+| 6. Allocated rates (experimental) | `detect_rate(pair_strength = TRUE, counts = TRUE, allocation = "share")`, `"overlap"` |
 | Variant 3b | `detect_rate()`, `sharing = "none"` |
 | Variant 3c | `detect_rate(pair_strength = TRUE)`, `"overlap"` |
 
@@ -47,6 +48,7 @@ Models 2, 3 and 4 and the pair-strength variant 3c share every step of the sampl
 | `conditional(A, x)` | log posterior of the parameters given the local links and the pair strengths |
 | `natural(par)` | parameters on their natural scale, for the trace |
 | `mult(par)`, `rate_base(par)` | pieces of the weighted network (rate models) |
+| `rate(nat, x, new)` | rate given a link on the rows of `new` (rate models), for `p_record` and `posterior_draws()` |
 | `p_record(nat, x, new)` | P(record on a new date \| link), for prediction |
 
 `detect_beta()` gives model 2.
@@ -108,6 +110,56 @@ At full length on the hedgerow data (4 chains, 20,000 + 20,000 iterations, about
 Model 4 therefore stays the model for the results (decided 3 December 2026).
 Making model 5 competitive would need a finer resolution at the low end (a larger `w_max` with a lower `b0`, or a rate that grows more slowly than `w`).
 
+## Model 6: allocated rates (experimental)
+
+In model 4 a bee's rates over its plants are not tied to the bee's activity.
+Each rate grows with the activities of both species, so a site-year's expected total grows with its number of plants as well as with its specimens, faster than the specimens themselves: small site-years are under-predicted and large ones over-predicted.
+`detect_rate(..., allocation = "share")` divides each bee's rate among the plants:
+
+    lambda_kijt = exp(b0 + b1 za_jt) * s_kit * exp(tau eta_ij),   s_kit = a_it^b2 / sum_i' a_i't^b2
+
+with the sum over every plant of network `k`, all of them available on every date and weighted by their activity that day.
+The shares of a date add up to one, so the number of plants no longer adds specimens.
+
+Two choices keep the sampler exact:
+
+- **The share runs over all the plants of the network, linked or not.** Over the linked plants only, the rate of a pair would depend on the links of every other pair of the bee, and the sampler sums out the links pair by pair (one log-likelihood ratio per metaweb pair). That would need joint updates of a bee's links and strengths, and a metaweb measurement that changes as the sweeps move, which rgraphtool's sweeps with a fixed measurement do not do.
+- **The strengths of the other pairs enter the share at their prior mean,** `E exp(tau eta) = exp(tau^2 / 2)`, a constant absorbed by `b0`.
+
+The share depends only on `b2` and the activities, so the model is model 4 with an offset, `-log sum_i' exp(b2 zb_i't)`, and its likelihood is still a product over the pairs.
+What is approximate is the conservation, not the sampler: a bee's rates add up to `exp(b0 + b1 za)` over all the plants, but over its linked plants only in expectation over the strengths and only if it is linked to all of them.
+On the hedgerow data the linked plants carry most of the share (posterior median 0.99 per bee and date, 0.70 at the 5% quantile, 0.91 on average for bees netted once in a site-year).
+`b0` and `b1` stay free, so the data say how closely the rates follow the activity.
+
+`allocation = "dilution"` is the alternative of variant 3d: model 4 with `-g (D_kt - mean D)` in `log lambda`, `D_kt = log sum_i' exp(b2 zb_i't)` (centred over the fitted pair-dates, so that `b0` stays comparable), a slope `g` with prior N(0, 2^2).
+`g = 0` is model 4 and `g = 1` is the share model, so `g` measures how much allocation the data want.
+
+The rate is computed in one place, the module's `rate(nat, x, new)`, which serves the sampler (`link`, `conditional`, `rate_base`), `predict_dates()` (through `p_record`) and `posterior_draws()`, the stored draws with the rate of every fitted pair-date that `R/expected_specimens.R` uses.
+Without an allocation the detection object, the module and every result are as before: fits of models 1 to 5 on the test data are identical to the last bit.
+
+Short runs on the hedgerow data (4 chains of 3,000 + 1,000 iterations, against model 4 run the same way; not yet run at full length):
+
+| | Model 4 | Model 6 (share) |
+|---|---|---|
+| Log score given the species | -0.521 | -0.519 |
+| Paired difference | | +0.003 (se 0.005; site-year bootstrap -0.007 to +0.014) |
+| Unconditional log score | -0.141 | -0.141 |
+| AUC given the species | 0.833 | 0.834 |
+| New / repeat records predicted (78 / 214) | 69 / 184 | 68 / 186 |
+| b1, b2, tau, phi | 0.83, 0.87, 0.94, 0.56 | 1.02, 0.98, 1.22, 0.65 |
+| Expected / recorded links | 3.5 | 3.9 |
+| Site-year totals inside the 90% predictive interval | 86% | 95% |
+| Expected / recorded per site-year | 0.39 to 1.90 | 0.51 to 1.66 |
+| r(log expected / recorded, log pairs) | 0.65 | 0.20 |
+| Expected / recorded, bees netted once / 30+ times | 1.51 / 0.94 | 1.32 / 0.79 |
+
+- The shrinkage of site-year totals is gone: b1 goes to 1, and the totals no longer track the number of pairs.
+- What remains is per bee, and comes from the activities: summed over a site-year's dates, the bee activities themselves give 1.27 times the specimens of bees netted once and 0.89 times those of bees netted 30 or more times, because the activity model pools each bee-site-year towards its species. Model 6 follows the activities, so it inherits this (*Halictus tripartitus* in MullerB.2013: 437 netted, activity 172, model 6 199, model 4 344).
+- With `allocation = "dilution"` (same run length) the data put g at 0.89 (95% interval 0.84 to 0.95, the four chains within 0.006): nearly the full share. It predicts held-out dates as well as model 4 (-0.522, AUC 0.829), and leaves some of the dependence on the number of pairs (r = 0.46, 95% of the totals inside their interval).
+- Held-out dates are predicted equally well. The counts are less overdispersed (phi 0.65 against 0.56) and strengths spread more (tau 1.22 against 0.94).
+- Smaller rates per pair in site-years with many plants make an unrecorded link cheaper, so model 6 infers more links (93% connectance among recorded species against 83%). Weak links are decided mostly by the prior in both models.
+- `r1`, `mu` and `sigma` mix poorly in both models at this length (between-chain range of the chain medians of r1: 3.5 in model 4, 0.9 in model 6; at full length model 4's chains agree on r1 = 3.3 to 3.8).
+
 ## Not yet in the package
 
 1. **Covariates in the activity model** (the floral surveys of variants 3a, 3e, 4a). For now such activities are fitted outside and passed with `as_activity()`.
@@ -123,4 +175,4 @@ Making model 5 competitive would need a finer resolution at the low end (a large
 - **Dependencies.** The package uses base R, lme4 and rgraphtool only, and returns plain data frames.
 - **Chains.** `fit_latent()` forks one process per chain. For one process per chain on a cluster, run `fit_latent(..., chain_ids = k)` in each and combine with `c()`.
 - **Stored draws.** A fit keeps link probabilities for every `store_every`-th iteration for prediction, which dominates its size at full length (about 10 MB in memory per 100 stored draws per chain here).
-- **Scripts.** The analysis now calls the package: `R/model_1.R` to `R/model_5.R` each define a model and run it through `R/run_model.R`. The scripts the analysis started with are kept in `R/variants/` for the fits the package does not cover.
+- **Scripts.** The analysis now calls the package: `R/model_1.R` to `R/model_6.R` each define a model and run it through `R/run_model.R`. The scripts the analysis started with are kept in `R/variants/` for the fits the package does not cover.
