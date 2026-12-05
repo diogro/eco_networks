@@ -30,7 +30,7 @@
 #
 # 4. DETECTION        specimens per date
 #       link:      n_kijt ~ NegBinomial(mean lambda_kijt, shape phi)
-#                  lambda_kijt = exp(b0 + b1 * z(a_jt)) * s_kit * exp(tau * eta_ij)
+#                  log lambda_kijt = b0 + b1 * z(a_jt) + log s_kit + tau * eta_ij
 #                  s_kit = a_it^b2 / sum_i' a_i't^b2
 #       no link:   n_kijt ~ Poisson(-log(1 - q)),  q = 1e-4
 #    s_kit is plant i's share of the bees' visits on date t: the sum runs

@@ -7,6 +7,7 @@ output:
     toc: true
     toc_float: true
     code_folding: hide
+    mathjax: "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
     fig_width: 9
     fig_height: 4.5
 ---
@@ -1062,9 +1063,9 @@ Write $a_{it}$ and $a_{jt}$ for the activities of plant $i$ and bee $j$ on date 
 $$
 \begin{aligned}
 n_{kijt} \mid A_{kij} = 1 &\sim \text{NegBin}\big(\text{mean } \lambda_{kijt},\ \text{shape } \phi\big)\\
-\lambda_{kijt} &= \underbrace{e^{\,b_0 + b_1 z(\log a_{jt})}}_{\text{bee's rate}}\;
-                  \underbrace{s_{kit}}_{\text{plant's share}}\;
-                  \underbrace{e^{\tau \eta_{ij}}}_{\text{pair strength}},
+\log \lambda_{kijt} &= \underbrace{b_0 + b_1\, z(\log a_{jt})}_{\text{bee's rate}}
+                  + \underbrace{\log s_{kit}}_{\text{plant's share}}
+                  + \underbrace{\tau\, \eta_{ij}}_{\text{pair strength}},
 \qquad s_{kit} = \frac{a_{it}^{\,b_2}}{\sum_{i'} a_{i't}^{\,b_2}}\\
 \eta_{ij} &\sim N(0, 1) && \text{(pair strength, shared by all site-years)}\\
 n_{kijt} \mid A_{kij} = 0 &\sim \text{Poisson}(q) .

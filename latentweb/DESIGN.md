@@ -116,7 +116,7 @@ In model 4 a bee's rates over its plants are not tied to the bee's activity.
 Each rate grows with the activities of both species, so a site-year's expected total grows with its number of plants as well as with its specimens, faster than the specimens themselves: small site-years are under-predicted and large ones over-predicted.
 `detect_rate(..., allocation = "share")` divides each bee's rate among the plants:
 
-    lambda_kijt = exp(b0 + b1 za_jt) * s_kit * exp(tau eta_ij),   s_kit = a_it^b2 / sum_i' a_i't^b2
+    log lambda_kijt = b0 + b1 za_jt + log s_kit + tau eta_ij,   s_kit = a_it^b2 / sum_i' a_i't^b2
 
 with the sum over every plant of network `k`, all of them available on every date and weighted by their activity that day.
 The shares of a date add up to one, so the number of plants no longer adds specimens.

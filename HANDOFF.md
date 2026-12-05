@@ -108,7 +108,7 @@ Shared across models:
 
 6. **Allocated rates.** Model 4 with each bee's rate divided among the
    plants of the site-year on the date:
-   λ_kijt = exp(b₀ + b₁ z(log a_jt)) · s_kit · exp(τ η_ij), with
+   log λ_kijt = b₀ + b₁ z(log a_jt) + log s_kit + τ η_ij, with
    s_kit = a_it^b₂ / Σ_i′ a_i′t^b₂ over the plants i′ of site-year k. The
    share runs over all the plants, linked or not, and the other pairs'
    strengths enter at their prior mean, so the likelihood is still a
@@ -337,8 +337,8 @@ order of priority:
    (over 9 h against 50 min for the other three, slowing down). It was
    replaced by a chain run with the seed of chain 5.
 8. **Why the fits of 3 December were short** (200 kept iterations) is not
-   known. No setting in the scripts shortens them. They are kept in
-   `data/model_<n>_short/`.
+   known. No setting in the scripts shortens them. They were deleted on
+   5 December once the full-length fits were in place.
 9. **Weights under the block model.** Done in rgraphtool 0.8.0 and tried as
    model 5, which does not beat model 4. A weight cannot fall below one, so
    weak links are read as absent. A finer scale at the low end is the thing
