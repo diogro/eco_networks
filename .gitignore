@@ -9,6 +9,8 @@ pixi.lock
 data/activity/
 data/model_*/
 data/holdout/
+data/occupancy/
+data/assembly/
 data/graphs/
 data/gt/
 data/reconstruction/
@@ -25,6 +27,7 @@ data/reconstruction_metaweb_beta/
 data/reconstruction_metaweb_count/
 data/reconstruction_penalty_*/
 reports/*.html
+figures/
 # unpublished lab data
 data/*.RData
 data/specimens-complete.csv

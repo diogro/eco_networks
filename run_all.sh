@@ -2,17 +2,17 @@
 # Fit the models on all dates and on the held-out design, score them and
 # render the two reports. Run from the repo root: ./run_all.sh
 #
-# MODELS picks the models (default "1 2 3 4"; model 5 is experimental and the
+# MODELS picks the models (default "1 2 3 4 6"; model 5 is experimental and the
 # explainer only needs it once). Every chain is one process, and a chain of
 # model 1 also forks ECO_WORKERS workers (default 8), so the default run
-# uses 24 + 8 x ECO_WORKERS cores, for about 2.5 hours.
+# uses 32 + 8 x ECO_WORKERS cores, for about 5 hours (model 6 is the longest).
 #
 # The variants of the report's section 9 are fitted separately, with the old
 # scripts: R/variants/run_variants.sh. Their held-out scores are added to
 # the tables here when they exist.
 set -euo pipefail
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-MODELS=${MODELS:-1 2 3 4}
+MODELS=${MODELS:-1 2 3 4 6}
 
 Rscript R/activity.R
 
@@ -30,5 +30,13 @@ for m in $MODELS; do for h in "" holdout; do
 done; done
 
 Rscript R/holdout_scores.R
+Rscript R/network_figures.R   # one PDF per model, a page per site-year
+for m in 4 6; do   # the count models: checks that need the chains
+  [ -f data/model_$m/chain_1.rds ] || continue
+  Rscript R/expected_specimens.R model_$m   # expected against recorded specimens
+  Rscript R/realised_links.R model_$m       # realised links and connectance given the effort
+done
+Rscript R/occupancy.R                       # occupancy layer, unconditional held-out scores
+Rscript R/assembly.R                        # the paper's analyses on the latent networks
 Rscript -e 'for (f in c("latent_networks", "model_explainer")) rmarkdown::render(file.path("reports", paste0(f, ".Rmd")), quiet = TRUE)'
 echo "run_all: done"

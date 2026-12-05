@@ -1,6 +1,6 @@
 # Hand-off: latent plant–pollinator networks
 
-Status at 3 December 2026. Branch `latent-networks` of this repo. The models
+Status at 5 December 2026. Branch `latent-networks` of this repo. The models
 are fitted with the latentweb package in `latentweb/`, which needs
 rgraphtool 0.8.0 (on rgraphtool `main`).
 
@@ -50,7 +50,13 @@ defines the model and fits it with latentweb, one chain per process.
 | **3. Metaweb + abundance** | `R/model_3.R` | `data/model_3/` | one core |
 | **4. Interaction rates** (weighted; the model for the results) | `R/model_4.R` | `data/model_4/` | about 2 h, one core |
 | 5. Weighted metaweb (experimental, explainer only) | `R/model_5.R` | `data/model_5/` | about 4 h, one core |
+| 6. Allocated rates (candidate to replace model 4, not decided) | `R/model_6.R` | `data/model_6/` | about 10% longer than model 4 |
 | Held-out scores of every model, variants included | `R/holdout_scores.R` | `data/holdout/` | seconds |
+| Heatmap and networks of every site-year, one PDF per model (model 4 weighted, viridis) | `R/network_figures.R` (figures in `R/network_plots.R`, shared with the report) | `figures/networks/model_<n>.pdf` | 4 min for all four |
+| Expected against recorded specimens per site-year, with posterior and predictive 90% intervals | `R/expected_specimens.R [model]` (default `model_4`; needs the model's chains) | `figures/expected_specimens*.pdf`, `.csv` | seconds |
+| Expected realised links and connectance, at each site-year's effort and at a common effort of m dates; connectance against effort (1× to 10× own, 1 to 30 dates) and by link strength | `R/realised_links.R [model]` (needs the chains) | `figures/realised_links*.pdf`, `.csv` | 16 s per model |
+| Species occupancy layer and unconditional held-out scores | `R/occupancy.R` (does not need latentweb) | `data/occupancy/`, `figures/occupancy_*.pdf` | 5 min |
+| The paper's dissimilarity analyses on the recorded and latent weighted networks | `R/assembly.R [draws] [workers] [models]` (needs glmmTMB, clue, bmotif) | `data/assembly/`, `figures/assembly.pdf` | 4 min, 6 cores |
 | Fits read back with the study's names | `R/results.R` (`read_model("model_3")`, `read_activity()`), sourced by both reports | in memory | seconds |
 
 Every model script takes `chain <k> [holdout]` and `combine [holdout]`
@@ -99,6 +105,17 @@ Shared across models:
    date: given a link n ~ NegBin(mean λ, shape φ); without one
    n ~ Poisson(q). Outputs the local rate E[A λ̄] (expected specimens per
    sampling date) and the metaweb strength E[exp(τη) | M = 1].
+
+6. **Allocated rates.** Model 4 with each bee's rate divided among the
+   plants of the site-year on the date:
+   λ_kijt = exp(b₀ + b₁ z(log a_jt)) · s_kit · exp(τ η_ij), with
+   s_kit = a_it^b₂ / Σ_i′ a_i′t^b₂ over the plants i′ of site-year k. The
+   share runs over all the plants, linked or not, and the other pairs'
+   strengths enter at their prior mean, so the likelihood is still a
+   product over pairs and model 4's sampler runs unchanged
+   (`detect_rate(allocation = "share")`; `"dilution"` has a free slope g,
+   0 for model 4 and 1 for the share, estimated at 0.89 in a
+   3,000 + 1,000 run). See `latentweb/DESIGN.md` and the explainer.
 
 Variants (report section 9): 3a is model 3 with bloom presence (the plant
 was in at least one quadrat of the date's floral survey, plus a "no survey"
@@ -187,33 +204,151 @@ What has been learned:
 - **Assembly.** Connectance falls slightly with hedgerow age, recorded or
   inferred, but only clearly under model 1. The paper's own metrics have
   not been recomputed.
+- **Model 4 does not conserve specimen totals** (`R/expected_specimens.R`;
+  the numbers in this entry are from the short runs, the full-length ones
+  are in the model 6 entry below). Site-year totals are pulled
+  towards the middle: small site-years are under-predicted (Tractor.2013:
+  26 recorded, 10 expected), large ones over-predicted (CR101.2012: 283
+  against 531). The error tracks the number of pairs in the site-year
+  (r = 0.66 for log expected ÷ recorded against log pairs) more than its
+  size (0.55). Per bee and site-year, bees netted once are expected to
+  give 1.51 specimens and bees netted 30 or more times 0.93. 87% of the
+  recorded totals fall inside their 90% posterior predictive interval,
+  but more of them sit above it than below. The cause is the rate's form,
+  λ ∝ (bee activity)^0.82 (plant activity)^0.85 exp(τη): nothing makes a
+  bee's rates over its plants add up to its activity, so a bee with more
+  plants to pair with collects more expected specimens.
+- **The data cannot decide whether weak links exist.** A link at the median
+  unrecorded rate (0.03 per date, φ = 0.57) is recorded on a date with
+  probability about 3%, about 9% over the median 3 dates. Whether such a
+  link exists comes mostly from the metaweb and block-model prior, which is
+  why the chains agree on the rates and not on the binary densities. The
+  83% connectance is a property of the model more than of the records.
+
+- **Model 6 fixes the site-year totals and predicts the same** (full
+  length). Site-year totals inside their 90% predictive interval: 97%
+  against 84% for model 4. Expected ÷ recorded per site-year: 0.51–1.64
+  against 0.38–1.93. Correlation of log expected ÷ recorded with log pairs:
+  0.22 against 0.65. Held-out log score given the species: −0.520 against
+  −0.522 (paired difference +0.002, se 0.005), AUC 0.833 against 0.834,
+  repeat records 186 against 183 of 214. b₁ = 1.03 (0.83 in model 4),
+  b₂ = 0.98, τ = 1.23, φ = 0.65 (0.56). What it does not fix: per bee,
+  bees netted once are expected to give 1.32 specimens and bees netted 30
+  or more times 0.80, which is the shrinkage of the activity model itself
+  (the bee activities alone give 1.27 and 0.89). To check before model 6
+  replaces model 4: its overlap effect r₁ is about zero (chain medians
+  −0.30 to 0.69, against 2.9 to 3.4 in model 4) and σ is 0.6 against 1.9,
+  so it realises nearly every metaweb link among co-occurring species
+  (latent connectance 96% against 86%). r₁ mixes poorly in both models.
+- **Latent connectance is not reported any more. Realised connectance is**
+  (`R/realised_links.R`, decided 5 December 2026): the links expected to
+  be recorded given the effort, at each site-year's own dates (a check
+  against the recorded links) and at a common effort of m = 3 dates (for
+  comparisons between site-years). Models 4 and 6 differ by 10 points in
+  latent connectance and by about 1 point in realised connectance (pooled,
+  m = 3: 20.2% and 20.0%; recorded 23.9%). By status at m = 3, model 4:
+  assembling 21.4%, mature 20.8%, unrestored 26.1%. Both models
+  under-predict the recorded links in-sample: 2,591 (model 4) and 2,549
+  (model 6) expected against 2,742, outside both predictive intervals.
+  The deficit is in pairs recorded with a single specimen. Site-years
+  inside their 90% predictive interval: 83% (model 4, 20 above) and 94%
+  (model 6, 6 above).
+- **Connectance is reported against effort** (decided 5 December 2026:
+  the metaweb rules out few links, they are probably there, and what can
+  be estimated is their strength). `R/realised_links.R` gives three
+  curves, by status and pooled (`figures/realised_links*_effort.csv`,
+  third page of the pdf): against 1 to 10 times each site-year's own
+  effort (1× is set against the recorded connectance), against 1 to 30
+  sampling dates (comparable between site-years), and, with no effort at
+  all, the share of pairs linked at a rate of at least r. Pooled, model 4:
+  22.6% at 1× (recorded 23.9%), 32.9% at 2×, 47.9% at 5×, 58.9% at 10×,
+  and 8.7%, 20.2%, 38.0% and 55.7% at 1, 3, 10 and 30 dates. Model 6 is
+  within 2 points throughout. 30% of pairs have a link of at least 0.1
+  specimens per date and 5% of at least 1. More effort means more dates
+  like the site-year's own, with no new species.
+- **Occupancy as a separate layer beats the models' own unconditional
+  predictions** (`R/occupancy.R`, full-length fits). P(pair recorded) =
+  P(recorded | both species netted) × P(both netted), the second from a
+  two-parameter logistic calibration of the activities (fitted on
+  out-of-fold activities), with bloom presence for plants and a Plackett
+  odds ratio for the dependence between the two species. Over all 4,980
+  held-out pair-dates model 4 goes from −0.142 to −0.124 (difference
+  +0.017, 95% interval 0.009 to 0.026), model 3 from −0.142 to −0.127,
+  models 1 and 2 from −0.19 to −0.143. Bloom belongs here: for plants it
+  takes the occupancy log score from −0.387 to −0.344, and model 4 with
+  the bloom layer beats 4a (bloom inside the model, −0.136 on its own).
+  Seasonal GLMMs of presence lose to the calibration. With the layer,
+  model 4 expects 62 new records against 78 and 180 repeats against 214.
+  With presence known exactly the score would be −0.058. Of the 173
+  held-out records with a species unseen on the other dates, 157 involve
+  species known from the site in other years or from other sites. Species
+  seen at the site in other years turn up on a held-out date about 6% of
+  the time, those seen only elsewhere under 1%.
+- **The paper's conclusions on the latent weighted networks**
+  (`R/assembly.R`; beta GLMMs as in the paper, fitted per posterior draw).
+  The composition results are reproduced on the recorded networks with
+  the Chao index on specimen counts (within mature sites +0.37 against the
+  published +0.36; assembling against mature −0.17 against −0.21, interval
+  just including 0). They are not there with Bray–Curtis on bee
+  strengths, recorded or latent, so they depend on the index. The
+  structural result is NOT reproduced: muritz was not run, and the
+  substitute (bmotif weighted roles with an optimal assignment) gives the
+  opposite sign on the recorded networks (+0.29 against the published
+  −0.17), so nothing can be said yet about structural convergence. Species
+  roles show no trend on the latent networks, in line with the paper.
+  Realised connectance at m = 3 falls with years since planting (−0.8
+  points per year, −1.5 to −0.2, both models). Models 4 and 6 agree on
+  every comparison.
 
 ## Open problems and next steps
 
-1. **Species occupancy.** Whether a known species turns up on a date is
-   not modelled. An occupancy layer would complete the model, allow
-   unconditional scoring, and may be the right place for bloom.
-2. **Weights under the block model.** Done in rgraphtool 0.8.0 and tried as
+Steps 1–4 of the list of 4 December are done (Results). What is left, in
+order of priority:
+
+1. **Choose between model 4 and model 6** for the results. Model 6 is the
+   better-specified rate model and predicts the same. Before deciding,
+   look at its co-occurrence layer (r₁ near zero, nearly every metaweb
+   link realised) and at how exact its conservation is (a rough count has
+   a bee's rates adding up to about 1.6 times its activity, not checked).
+   The report (`reports/latent_networks.Rmd`) still describes models 1–4
+   only. Model 6 is in the explainer.
+2. **Bring the new results into the report**: realised connectance in
+   place of latent connectance in the tables, the specimen and
+   realised-link checks, the occupancy layer with unconditional scores,
+   and the assembly analyses. `R/occupancy.R` does not score model 6 yet.
+3. **Run muritz itself** for the paper's structural dissimilarity (C++
+   with a Python wrapper over pymfinder; build in a pixi environment), so
+   that the paper's central result can be tested on the latent networks.
+   The paper's repository has only the brms models on simulated data.
+4. **Both count models under-predict pairs recorded once** (realised links
+   5–7% short). Probably the same problem as the under-predicted repeat
+   records, seen from the other side: the count distribution of a pair
+   over dates is not right.
+5. **The activity model shrinks the species totals** (bees netted once
+   1.27 times their specimens, 30 or more times 0.89), and model 6
+   inherits it. Activity is also estimated from the netting counts the
+   models are fitted to. Refit with `nAGQ = 1`, and consider the rest of
+   the new data as independent information: plants that flowered in the
+   quadrats but were never netted, the cover scores (the lab has to say
+   which years use which scale), the pan traps.
+6. **Extend the species pool** of a site-year to species seen at the site
+   in other years, with metaweb pairs (Results, occupancy).
+7. **Model 2, chain 4** of the all-dates fit did not finish in the refit
+   (over 9 h against 50 min for the other three, slowing down). It was
+   replaced by a chain run with the seed of chain 5.
+8. **Why the fits of 3 December were short** (200 kept iterations) is not
+   known. No setting in the scripts shortens them. They are kept in
+   `data/model_<n>_short/`.
+9. **Weights under the block model.** Done in rgraphtool 0.8.0 and tried as
    model 5, which does not beat model 4. A weight cannot fall below one, so
    weak links are read as absent. A finer scale at the low end is the thing
    to try if this is taken up again.
-3. **Recompute the paper's analyses on posterior network samples**
-   (dissimilarity, muritz alignment in `original paper/bernibra-…`, species
-   roles), under models 3 and 4, binary and weighted.
-4. **Dilution.** Test a detection term for the number of species or
-   specimens active on the site-date (lead from variant 3d).
-5. **Rest of the new data.** Still unused: plants that flowered in the
-   quadrats but were never netted (outside the networks so far); the cover
-   scores, which need the lab to say which years use which scale; the pan
-   traps (a per-species conversion and the unidentified *Dialictus* would
-   be needed, and netting predicts better).
-6. **Mixing** of pair-level metaweb probabilities, r₁ and σ in models 3–4.
-7. **Activity model.** Refit with `nAGQ = 1`.
-8. **Variants in the package.** 3b is `latent_model(detect_rate(), sharing =
-   "none")` in latentweb, and 3c `detect_rate(pair_strength = TRUE)`.
-   Neither has been run at full length with the package. 3a, 3e and 4a
-   need the floral activities passed with `as_activity()`, and 3d a new
-   detection module.
+10. **Mixing** of pair-level metaweb probabilities, r₁ and σ in models 3–6.
+11. **Variants in the package.** 3b is `latent_model(detect_rate(), sharing =
+    "none")` in latentweb, and 3c `detect_rate(pair_strength = TRUE)`.
+    Neither has been run at full length with the package. 3a, 3e and 4a
+    need the floral activities passed with `as_activity()`, and 3d a new
+    detection module.
 
 ## Practical notes
 
@@ -237,4 +372,5 @@ What has been learned:
   every 1,000 iterations, to `data/<dir>/chain_k.log`. R-hat helpers and
   convergence tables are in the report.
 - **Installed packages.** The scripts need latentweb and rgraphtool ≥ 0.8.0
-  in the R library.
+  in the R library. `R/assembly.R` also needs glmmTMB, clue and bmotif
+  (bmotif 2.0.2 from the CRAN archive).

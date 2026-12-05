@@ -1,6 +1,6 @@
 ---
 title: "Latent plant–pollinator networks: the models"
-subtitle: "Four nested models for networks we only partly see"
+subtitle: "Four nested models for networks we only partly see, and two alternatives to the last"
 date: "`r format(Sys.Date(), '%d %B %Y')`"
 output:
   html_document:
@@ -29,7 +29,10 @@ suppressPackageStartupMessages({
 
 ink <- "#191919"; ink_2 <- "#666666"; grid_col <- "#e6e6e6"
 pal_model <- c(`1. Pooled Beta` = "#257de0", `2. Metaweb` = "#f47230",
-               `3. Metaweb + abundance` = "#00b894", `4. Interaction rates` = "#7a3e00")
+               `3. Metaweb + abundance` = "#00b894", `4. Interaction rates` = "#7a3e00",
+               `6. Allocated rates` = "#6a4ce2")
+# Model 6's violet is slot 7 of the dataviz palette. It passes the validator against models 2-4
+# (all pairs) and fails only against model 1's blue, which it meets only in the labelled recap bars.
 # Network figures follow rgraphtool's style (its bipartite plots): plants are
 # red circles, bees teal squares, links navy. Unrecorded links are pale and
 # dashed, so they read as weak. Model colours (lines, bars) are the validated
@@ -223,8 +226,9 @@ band_shared <- "#eaf2fc"; band_local <- "#f4f4f4"
 ```{r data}
 source("R/results.R")
 spec <- load_spec()
-# the four fits (R/model_1.R to R/model_4.R) and the posterior medians of their parameters
-fits <- lapply(c(m1 = "model_1", m2 = "model_2", m3 = "model_3", m4 = "model_4"), read_model)
+# the fits of models 1 to 4 and 6 (R/model_<n>.R) and the posterior medians of their parameters
+fits <- lapply(c(m1 = "model_1", m2 = "model_2", m3 = "model_3", m4 = "model_4", m6 = "model_6"),
+               read_model)
 med_of <- function(f) {
   x <- f$params |> filter(kept)
   sapply(x[, sapply(x, is.numeric)], median)
@@ -233,7 +237,26 @@ m1 <- med_of(fits$m1)
 m2 <- med_of(fits$m2)
 m3 <- med_of(fits$m3)
 m4 <- med_of(fits$m4)
+m6 <- med_of(fits$m6)
 q <- 1e-4
+# a number for the text, with a real minus sign
+num <- function(x, fmt = "%.3f") sub("^-", "\u2212", sprintf(fmt, x))
+# held-out scores (R/holdout_scores.R), given that both species were netted on the held-out date,
+# under its labels: "Metaweb + counts" (model 4), "Weighted metaweb" (5), "Metaweb + counts, allocated" (6)
+ho_cond <- read.csv("data/holdout/summary_conditional.csv")
+ho_get <- function(m, cls = "All pairs", what = "log_score")
+  ho_cond[[what]][ho_cond$model == m & ho_cond$pair_class == cls]
+ho_pairs <- read.csv("data/holdout/pairs.csv") |>
+  filter(both_caught) |>
+  mutate(ls = y * log(p_cond) + (1 - y) * log1p(-p_cond))
+# paired difference in log score, model a minus model b, over the same pair-dates
+ho_diff <- function(a, b) {
+  w <- ho_pairs |> filter(model %in% c(a, b)) |>
+    select(model, site_year, plant, pollinator, ls) |>
+    pivot_wider(names_from = model, values_from = ls)
+  d <- w[[a]] - w[[b]]
+  c(diff = mean(d), se = sd(d) / sqrt(length(d)), n = length(d))
+}
 ```
 
 # Measuring plant-pollinator networks with incomplete sampling
@@ -304,10 +327,11 @@ p_a + p_b
 
 We want the **latent network**, i.e. the network we would record with unlimited sampling, inferred from the records we have and with a posterior probability for every pair.
 The four models below build that inference in steps, and each adds one assumption to the one before.
+Models 5 and 6 are alternatives to model 4 that change how its interaction rates are built.
 
-# Four nested models with a shared structure
+# The shared structure of the models
 
-All four models share three layers.
+All the models share three layers.
 
 1. **A latent network.** For site-year $k$, $A_{kij} = 1$ if plant $i$ and bee $j$ interact there and $A_{kij} = 0$ otherwise.
    This is the unknown we infer.
@@ -332,7 +356,7 @@ $$
 
 A single record adds about $-\log q \approx 9$ to $\ell$, so a pair recorded even once is a link with near certainty.
 A pair never recorded has a negative $\ell$, and the more chances it had to be recorded, the more negative it is.
-The four models differ only in how they compute $\ell$ and in what they share across site-years.
+The models differ only in how they compute $\ell$ and in what they share across site-years.
 The block model and its sampler, from the [rgraphtool](https://github.com/diogro/rgraphtool) package (after Peixoto 2018, *Phys. Rev. X* 8:041011), take the $\ell$ values as input.
 
 ```{r fig-skeleton, fig.height = 5, fig.width = 9}
@@ -971,6 +995,10 @@ dag_keyed(m5_nodes, m5_edges, m3_bands, title = "Model 5",
           subtitle = "Model 4 with the pair strength as the weight of the metaweb link, under the block model")
 ```
 
+```{r m5-heldout, include = FALSE}
+d54 <- ho_diff("Weighted metaweb", "Metaweb + counts")
+```
+
 ### Limitations
 
 A weight cannot fall below one, so the weakest link the model can describe has rate $e^{b_0}$ at average activity.
@@ -978,24 +1006,217 @@ A pair that interacts more weakly than that is read as a pair that cannot intera
 The steps between small weights are also coarse, because a weight of two doubles the rate of a weight of one.
 In a full-length fit (4 chains, 20,000 warm-up and 20,000 kept iterations each) the chains agree and model 5 reproduces model 4's visitation rates closely, with a correlation of 0.97 between the log rates of the 11,462 local pairs.
 Model 5 predicts held-out records slightly worse than model 4.
-With one sampling date held out per site-year, the mean log score over the 552 pair-dates in which both species were caught is −0.531 for model 5 and −0.521 for model 4, a difference of −0.010 with a standard error of 0.005.
+With one sampling date held out per site-year, the mean log score over the `r d54[["n"]]` pair-dates in which both species were caught is `r num(ho_get("Weighted metaweb"))` for model 5 and `r num(ho_get("Metaweb + counts"))` for model 4, a difference of `r num(d54[["diff"]])` with a standard error of `r sprintf("%.3f", d54[["se"]])`.
 The coarse steps therefore cost a little predictive accuracy on these data, and the group-dependent strengths do not make up for it.
 The weights of unrecorded pairs also reach the cap of 30 in most iterations, so the cap is part of the prior for pairs with little data.
 We therefore keep model 4 as the model for the results, and model 5 stays in latentweb as an experimental alternative.
 
-# Fitting: one sampler for all four
+# Model 6: allocated rates - each bee's rate divided among the plants
+
+```{r m6-data}
+m4l <- "4. Interaction rates"; m6l <- "6. Allocated rates"
+# the specimen checks of R/expected_specimens.R, one row per site-year: recorded and expected
+# totals, the 90% interval of the expected total and the 90% posterior predictive interval
+spc <- bind_rows(read.csv("figures/expected_specimens.csv") |> mutate(Model = m4l),
+                 read.csv("figures/expected_specimens_model_6.csv") |> mutate(Model = m6l)) |>
+  mutate(ratio = expected / recorded)
+spc_sum <- spc |> group_by(Model) |>
+  summarise(lo = min(ratio), hi = max(ratio), r_pairs = cor(log(ratio), log(n_pairs)),
+            inside = mean(inside), .groups = "drop")
+sp_get <- function(m, what) spc_sum[[what]][spc_sum$Model == m]
+# per bee and site-year, expected / recorded summed over the bees netted 1, 2-4, ... times,
+# for the two models and for the bee activities alone (summed over the fitted dates)
+cls <- c("1", "2-4", "5-9", "10-29", "30+")
+bee_cls <- bind_rows(
+  read.csv("figures/expected_specimens_bees.csv") |> mutate(Model = m4l),
+  read.csv("figures/expected_specimens_model_6_bees.csv") |> mutate(Model = m6l),
+  act$fits$bee$totals |> filter(observed > 0) |>
+    transmute(recorded = observed, expected = fitted, Model = "Bee activities alone",
+              class = as.character(cut(observed, c(0, 1, 4, 9, 29, Inf), labels = cls)))) |>
+  group_by(Model, class) |>
+  summarise(ratio = sum(expected) / sum(recorded), .groups = "drop") |>
+  mutate(class = factor(class, cls))
+bc_get <- function(m, c) bee_cls$ratio[bee_cls$Model == m & bee_cls$class == c]
+# latent connectance among the recorded species, and the unrecorded links
+conn <- function(f) sum(f$networks$links_expected) / sum(f$networks$n_pairs)
+unrec <- function(f) with(f$pairs, c(rate_share = sum(rate[n_detected == 0]) / sum(rate),
+                                     median_rate = median((rate / prob)[n_detected == 0 & prob > 0.5])))
+r1_chains <- function(f) range(tapply(f$params$r1[f$params$kept], f$params$chain[f$params$kept], median))
+rates46 <- inner_join(fits$m4$pairs, fits$m6$pairs, by = c("site_year", "plant", "pollinator"))
+d64 <- ho_diff("Metaweb + counts, allocated", "Metaweb + counts")
+m4h <- "Metaweb + counts"; m6h <- "Metaweb + counts, allocated"
+```
+
+Model 4 does not conserve specimens.
+Its rate grows with the activities of both species, and nothing makes a bee's rates over its plants add up to the bee's own activity.
+The same bee therefore collects more expected specimens in a site-year with many plants than in one with few, and summed over a site-year the expected specimens grow with the number of plant × bee pairs.
+Site-years with few pairs are under-predicted and those with many are over-predicted.
+Across the 129 site-years, model 4's expected total runs from `r sprintf("%.2f", sp_get(m4l, "lo"))` to `r sprintf("%.2f", sp_get(m4l, "hi"))` times the recorded one, and the log of that ratio has a correlation of `r sprintf("%.2f", sp_get(m4l, "r_pairs"))` with the log number of pairs.
+
+Model 6 removes the cause.
+It keeps everything of model 4 and divides each bee's rate on a date among the plants of the site-year, in proportion to their activity that day.
+Like model 5, it is an alternative to model 4.
+
+Write $a_{it}$ and $a_{jt}$ for the activities of plant $i$ and bee $j$ on date $t$, as in the diagrams. Then
+
+$$
+\begin{aligned}
+n_{kijt} \mid A_{kij} = 1 &\sim \text{NegBin}\big(\text{mean } \lambda_{kijt},\ \text{shape } \phi\big)\\
+\lambda_{kijt} &= \underbrace{e^{\,b_0 + b_1 z(\log a_{jt})}}_{\text{bee's rate}}\;
+                  \underbrace{s_{kit}}_{\text{plant's share}}\;
+                  \underbrace{e^{\tau \eta_{ij}}}_{\text{pair strength}},
+\qquad s_{kit} = \frac{a_{it}^{\,b_2}}{\sum_{i'} a_{i't}^{\,b_2}}\\
+\eta_{ij} &\sim N(0, 1) && \text{(pair strength, shared by all site-years)}\\
+n_{kijt} \mid A_{kij} = 0 &\sim \text{Poisson}(q) .
+\end{aligned}
+$$
+
+The sum runs over every plant $i'$ of site-year $k$, so the shares of a date add up to one.
+The share takes the place of model 4's plant term $b_2\, z(\log a_{it})$, and $b_2$ now sets how strongly the bees favour the active plants: with $b_2 = 1$ the shares are proportional to the plants' activities, and with $b_2 = 0$ a bee spreads evenly over all of them.
+The metaweb, co-occurrence, density, pair strengths and negative binomial counts are those of model 4.
+
+Summed over the plants, a bee's rates on a date add up to $e^{b_0 + b_1 z(\log a_{jt})}$ times the share-weighted mean of its pair strengths, whatever the number of plants.
+With $b_1 = 1$ a bee's expected specimens are proportional to its activity.
+
+```{r fig-m6-idea, fig.height = 3.8, fig.width = 9}
+n_pl <- fits$m4$networks$n_plants
+idea <- expand_grid(n = 1:max(n_pl), Model = c(m4l, m6l)) |>
+  mutate(total = if_else(Model == m4l, n / median(n_pl), 1))
+ggplot(idea, aes(n, total, colour = Model)) +
+  geom_rug(data = tibble(n = n_pl), aes(n), inherit.aes = FALSE, sides = "b",
+           colour = ink_2, alpha = 0.4, length = unit(2.5, "mm")) +
+  geom_line(linewidth = 1) +
+  scale_colour_manual(values = pal_model[c(m4l, m6l)]) +
+  labs(x = "Plants in the site-year", y = "A bee's expected specimens per date\n(relative to its rate)",
+       title = "In model 4, more plants mean more specimens",
+       subtitle = sprintf(paste0("Illustration: every plant equally active and linked to the bee, with model 4 ",
+                                 "scaled to be right at the median of %.0f plants.\nTicks: the plant counts of ",
+                                 "the 129 site-years"), median(n_pl)))
+```
+
+Conservation is approximate in two ways.
+The share runs over all the plants of the site-year, linked to the bee or not, so a bee's expected specimens fall short of its rate by the shares of the plants it does not visit.
+The strengths of the other pairs enter the share at their prior mean, $E[e^{\tau\eta}] = e^{\tau^2/2}$, a constant absorbed by $b_0$.
+A share over the linked plants only, with every strength in it, would tie together all the pairs of a bee, while the sampler sums out the links and strengths one pair at a time.
+In the form above, the share depends only on $b_2$ and the activities, so the likelihood is still a product over pairs and model 4's sampler runs unchanged.
+
+```{r fig-m6-dag, fig.height = 7.8, fig.width = 10}
+m6_nodes <- tribble(
+  ~id, ~x, ~y, ~label, ~kind, ~desc,
+  "g", 0.4, 3.6, "g", "latent", "block-model group of every species, shared by all site-years",
+  "M", 2.0, 3.6, "M[ij]", "latent", "metaweb link, 1 if plant i and bee j can interact at all",
+  "r1", 1.2, 2.75, "r[1]", "param", "effect of log overlap on the logit chance that a metaweb link is realised",
+  "ms", 0.4, 2.0, "mu*','~sigma", "param", "mean and standard deviation of the site-year densities u",
+  "tau", 0.4, 0.75, "tau", "param", "standard deviation of pair strengths on the log-rate scale",
+  "eta", 2.0, 1.25, "eta[ij]", "latent", "strength of pair ij in standard deviations, shared by all site-years",
+  "b", 1.2, 0.3, "b*','~phi", "param", "b0 and b1 of the bee's rate, the exponent b2 of the plant's share, and the negative binomial shape φ",
+  "u", 3.5, 2.0, "u[k]", "latent", "logit density of site-year k, i.e. how likely a metaweb link is realised there",
+  "A", 4.8, 3.6, "A[kij]", "latent", "latent link, 1 if plant i and bee j interact in site-year k",
+  "O", 6.3, 2.15, "O[kij]", "input", "overlap of the seasonal activity of i and j in site-year k (Bhattacharyya coefficient)",
+  "n", 4.8, 0.7, "n[kijt]", "observed", "number of specimens of the pair netted on sampling date t",
+  "a", 7.8, 0.7, "a[it]*','~a[jt]", "input", "activity of plant i and of bee j on date t, from the activity model",
+  "ak", 6.3, -0.45, "a[i*minute*t]", "input", "activity on date t of every plant i′ of site-year k, which together set plant i's share of the bee's rate")
+m6_edges <- tribble(~from, ~to, "g", "M", "M", "A", "ms", "u", "u", "A", "r1", "A", "O", "A",
+                    "A", "n", "b", "n", "a", "n", "a", "O", "tau", "eta", "eta", "n", "ak", "n")
+m6_bands <- m3_bands |> mutate(ymin = -1)
+dag_keyed(m6_nodes, m6_edges, m6_bands, title = "Model 6",
+          subtitle = "Model 4 with the plant term replaced by the plant's share of the bee's rate")
+```
+
+We fitted model 6 at the full length of the others and checked it as we check model 4.
+For each stored posterior draw, we computed the expected number of specimens of every pair on every sampling date and drew a simulated count, and summed both per site-year (`R/expected_specimens.R`).
+Both models are fitted on all dates, so this checks the fit, and the held-out dates below test prediction.
+
+```{r fig-m6-totals, fig.height = 5.4, fig.width = 10}
+spc_lab <- spc_sum |>
+  mutate(lab = sprintf("%s: %.0f%% of totals inside their interval", sub("^(\\d)\\..*", "Model \\1", Model),
+                       100 * inside))
+spc |> left_join(select(spc_lab, Model, lab), by = "Model") |>
+  ggplot(aes(recorded, expected, colour = Model)) +
+  geom_abline(slope = 1, intercept = 0, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_linerange(aes(ymin = pred_lo, ymax = pred_hi), linewidth = 0.3, alpha = 0.5) +
+  geom_linerange(aes(ymin = exp_lo, ymax = exp_hi), linewidth = 1) +
+  geom_point(size = 1.6, stroke = 0) +
+  facet_wrap(~lab) +
+  scale_x_log10() + scale_y_log10() +
+  scale_colour_manual(values = pal_model, guide = "none") +
+  labs(x = "Specimens recorded in the site-year", y = "Specimens expected",
+       title = "Model 6 no longer pulls the site-year totals towards the middle",
+       subtitle = paste("One point per site-year: posterior mean of the expected total. Thick bar: its 90% interval.",
+                        "Thin bar: 90% posterior predictive interval", sep = "\n"))
+```
+
+Model 6 puts `r sprintf("%.0f%%", 100 * sp_get(m6l, "inside"))` of the recorded site-year totals inside their 90% predictive interval, against `r sprintf("%.0f%%", 100 * sp_get(m4l, "inside"))` for model 4.
+Its expected total runs from `r sprintf("%.2f", sp_get(m6l, "lo"))` to `r sprintf("%.2f", sp_get(m6l, "hi"))` times the recorded one, and the correlation of the log ratio with the log number of pairs falls from `r sprintf("%.2f", sp_get(m4l, "r_pairs"))` to `r sprintf("%.2f", sp_get(m6l, "r_pairs"))`.
+The fitted parameters agree with the allocation.
+The bee's elasticity is $b_1$ = `r sprintf("%.2f", m6[["b1"]])` (model 4: `r sprintf("%.2f", m4[["b1"]])`), so a bee's expected specimens grow in proportion to its activity, and $b_2$ = `r sprintf("%.2f", m6[["b2"]])` makes the shares nearly proportional to the plants' activities.
+
+```{r fig-m6-bees, fig.height = 4.4, fig.width = 10}
+p_pairs <- ggplot(spc, aes(n_pairs, ratio, colour = Model)) +
+  geom_hline(yintercept = 1, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_point(size = 1.5, alpha = 0.55, stroke = 0) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE, linewidth = 0.9) +
+  scale_x_log10() + scale_y_log10(breaks = c(0.4, 0.5, 0.7, 1, 1.4, 2)) +
+  scale_colour_manual(values = pal_model[c(m4l, m6l)]) +
+  labs(x = "Plant × bee pairs in the site-year", y = "Expected ÷ recorded specimens",
+       title = "The error no longer tracks the number of pairs",
+       subtitle = sprintf("Correlation on the log scales: %.2f (model 4), %.2f (model 6)",
+                          sp_get(m4l, "r_pairs"), sp_get(m6l, "r_pairs")))
+p_bee <- ggplot(bee_cls, aes(class, ratio, colour = Model, group = Model)) +
+  geom_hline(yintercept = 1, colour = ink_2, linetype = 2, linewidth = 0.4) +
+  geom_line(linewidth = 0.9) + geom_point(size = 2.4) +
+  scale_colour_manual(values = c(pal_model[c(m4l, m6l)], `Bee activities alone` = "#8c8c8c")) +
+  scale_x_discrete(labels = function(x) sub("-", "–", x)) +
+  labs(x = "Specimens of the bee recorded in the site-year", y = "Expected ÷ recorded specimens",
+       title = "Per bee, model 6 follows the activities",
+       subtitle = "Summed over the bees and site-years of each class")
+p_pairs + p_bee
+```
+
+What remains is per bee, and it comes from the activities.
+Per bee and site-year, model 6 expects `r sprintf("%.2f", bc_get(m6l, "1"))` times the recorded specimens of bees netted once, and `r sprintf("%.2f", bc_get(m6l, "30+"))` times those of bees netted 30 or more times (model 4: `r sprintf("%.2f", bc_get(m4l, "1"))` and `r sprintf("%.2f", bc_get(m4l, "30+"))`).
+The bee activities alone, summed over the dates of a site-year, give `r sprintf("%.2f", bc_get("Bee activities alone", "1"))` and `r sprintf("%.2f", bc_get("Bee activities alone", "30+"))`, because the activity model pools each bee in each site-year towards its species.
+Model 6 follows the activities, so it inherits that shrinkage.
+
+Model 6 predicts held-out dates as well as model 4 and no better.
+With one sampling date held out per site-year, its mean log score over the `r d64[["n"]]` pair-dates in which both species were caught is `r num(ho_get(m6h))`, against `r num(ho_get(m4h))` for model 4 (a difference of `r num(d64[["diff"]], "%+.3f")` with a standard error of `r sprintf("%.3f", d64[["se"]])`), and its AUC is `r sprintf("%.3f", ho_get(m6h, what = "auc"))` against `r sprintf("%.3f", ho_get(m4h, what = "auc"))`.
+It predicts `r sprintf("%.0f", ho_get(m6h, "Recorded before", "predicted"))` of the `r ho_get(m6h, "Recorded before", "recorded")` repeat records (model 4: `r sprintf("%.0f", ho_get(m4h, "Recorded before", "predicted"))`) and `r sprintf("%.0f", ho_get(m6h, "Not recorded before", "predicted"))` of the `r ho_get(m6h, "Not recorded before", "recorded")` new ones (model 4: `r sprintf("%.0f", ho_get(m4h, "Not recorded before", "predicted"))`), so the repeat records stay under-predicted.
+The counts are less overdispersed under model 6 ($\phi$ = `r sprintf("%.2f", m6[["phi"]])` against `r sprintf("%.2f", m4[["phi"]])`), and the pair strengths spread more ($\tau$ = `r sprintf("%.2f", m6[["tau"]])` against `r sprintf("%.2f", m4[["tau"]])`).
+The two models agree closely on the rates, with a correlation of `r sprintf("%.2f", cor(log(rates46$rate.x), log(rates46$rate.y)))` between the log rates of the `r format(nrow(rates46), big.mark = ",")` local pairs.
+
+### Limitations
+
+Model 6 infers even more weak links than model 4.
+Smaller rates per pair in site-years with many plants make an unrecorded link cheaper, and the latent connectance, i.e. the expected links divided by the plant × bee pairs of the species recorded in each site-year, rises from `r sprintf("%.0f%%", 100 * conn(fits$m4))` to `r sprintf("%.0f%%", 100 * conn(fits$m6))`.
+The extra links are weak.
+The median rate of an inferred, never-recorded link is `r sprintf("%.3f", unrec(fits$m6)[["median_rate"]])` specimens per date (model 4: `r sprintf("%.3f", unrec(fits$m4)[["median_rate"]])`), and the never-recorded pairs carry `r sprintf("%.0f%%", 100 * unrec(fits$m6)[["rate_share"]])` of the expected specimens in model 6 and `r sprintf("%.0f%%", 100 * unrec(fits$m4)[["rate_share"]])` in model 4.
+A link that weak is rarely recorded on any date, so whether it exists is decided mostly by the metaweb and the block-model prior, and the latent connectance of either model should not be read as a result.
+Overlap also loses most of its effect on local links in model 6, where the chain medians of $r_1$ range from `r num(r1_chains(fits$m6)[1], "%.2f")` to `r sprintf("%.2f", r1_chains(fits$m6)[2])` (model 4: `r sprintf("%.1f", r1_chains(fits$m4)[1])` to `r sprintf("%.1f", r1_chains(fits$m4)[2])`).
+$r_1$ mixes poorly in both models, but its values in model 6 imply that a metaweb link is realised in a site-year almost whatever the overlap of the two species.
+
+The repeat records on held-out dates stay under-predicted, as in every activity model, and the shrinkage per bee stays with the activity model.
+
+### Where model 6 stands
+
+Model 6 is the candidate to replace model 4 as the model for the results.
+It is the better-specified rate model, because a bee's expected specimens no longer grow with the number of plants it can be paired with, and it gets the site-year totals right.
+It predicts held-out dates no better than model 4, leaves the repeat records under-predicted, and infers more weak links that the data cannot check.
+Whether it replaces model 4 has not been decided, and the results report still uses model 4.
+
+# Fitting: one sampler for every model
 
 We fit every model with the same kind of blocked Gibbs sampler, in which each block of unknowns is updated given the current values of the others and the cycle repeats tens of thousands of times.
 rgraphtool updates the metaweb (or, in model 1, each site-year's network) from the log-likelihood ratios, and the remaining blocks are small enough to update in R.
 In model 5 the first block updates the weights of the metaweb, and the pair strengths need no update of their own.
+Model 6 runs model 4's sampler unchanged, because for given $b_2$ the plant's share is a fixed offset in the log rate.
 
 ```{r fig-sampler, fig.height = 4.6, fig.width = 8}
 st <- tibble(i = 1:4, ang = pi / 2 - (i - 1) * pi / 2,
              x = 2.2 * cos(ang), y = 1.6 * sin(ang),
              label = c("1. Metaweb M and its groups\n(rgraphtool, from the\nlog-likelihood ratios)",
                        "2. Local links A\n(one Bernoulli draw per pair)",
-                       "3. Detection: b0, b1, b2\n(model 4: also τ, φ, η)\n(model 1–2: α, β)",
-                       "4. Density: u_k, μ, σ\n(models 3–4: also r1)"))
+                       "3. Detection: b0, b1, b2\n(models 4 and 6: also τ, φ, η)\n(models 1–2: α, β)",
+                       "4. Density: u_k, μ, σ\n(models 3–6: also r1)"))
 arcs <- bind_rows(lapply(1:4, function(i) {
   a <- seq(st$ang[i] - 0.5, st$ang[i] - pi / 2 + 0.5, length.out = 40)
   tibble(arc = i, x = 2.2 * cos(a), y = 1.6 * sin(a))
@@ -1014,36 +1235,43 @@ ggplot() +
 The local links are summed out when the metaweb is updated and drawn afterwards.
 The link probabilities we report average the closed-form link probabilities over those draws (Rao–Blackwellisation), which gives less noisy estimates than counting how often each link was present.
 
-# Recap: four nested models
+# Recap: four nested models and two alternatives
 
 Each model keeps everything of the one before and adds one assumption.
 Model 5 stands beside model 4: it changes where the pair strength comes from, the block model in place of one normal distribution, and keeps everything else.
-Model 4 is the one we use, because model 5 predicts held-out records slightly worse and takes about twice as long to fit.
+Model 6 also starts from model 4 and changes one thing, the plant term of the rate, which becomes the plant's share of the bee's rate.
+Model 4 is the model of the results so far.
+Model 5 predicts held-out records slightly worse than model 4 and takes about twice as long to fit.
+Model 6 is the candidate to replace model 4: it gets the site-year totals right and predicts held-out dates as well, and it infers even more weak links that the data cannot check.
+Whether it replaces model 4 has not been decided.
 
-| | 1. Pooled Beta | 2. Metaweb | 3. Metaweb + abundance | 4. Interaction rates |
-|---|:-:|:-:|:-:|:-:|
-| Latent network per site-year, block-model prior | ✓ | ✓ | ✓ | ✓ |
-| Rare false records ($q = 10^{-4}$ per date) | ✓ | ✓ | ✓ | ✓ |
-| Detection varies between pairs | Beta, at random | Beta, at random | through activities | activities and pair strength |
-| Detection varies between dates | | | ✓ | ✓ |
-| One metaweb shared by all site-years | | ✓ | ✓ | ✓ |
-| Site-years differ in density ($u_k$) | | ✓ | ✓ | ✓ |
-| Co-occurrence required for a local link | | | ✓ | ✓ |
-| Data per pair and date | recorded or not | recorded or not | recorded or not | number of specimens |
-| Output | P(link) | P(link) | P(link) | P(link) and rate |
+| | 1. Pooled Beta | 2. Metaweb | 3. Metaweb + abundance | 4. Interaction rates | 5. Weighted metaweb | 6. Allocated rates |
+|---|:-:|:-:|:-:|:-:|:-:|:-:|
+| Latent network per site-year, block-model prior | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Rare false records ($q = 10^{-4}$ per date) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Detection varies between pairs | Beta, at random | Beta, at random | through activities | activities and pair strength | activities and metaweb weight | activities and pair strength |
+| Detection varies between dates | | | ✓ | ✓ | ✓ | ✓ |
+| One metaweb shared by all site-years | | ✓ | ✓ | ✓ | ✓, weighted | ✓ |
+| Site-years differ in density ($u_k$) | | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Co-occurrence required for a local link | | | ✓ | ✓ | ✓ | ✓ |
+| Each bee's rate divided among the plants | | | | | | ✓ |
+| Data per pair and date | recorded or not | recorded or not | recorded or not | number of specimens | number of specimens | number of specimens |
+| Output | P(link) | P(link) | P(link) | P(link) and rate | P(link) and rate | P(link) and rate |
 
-```{r fig-recap, fig.height = 3.6, fig.width = 10}
+```{r fig-recap, fig.height = 4.2, fig.width = 10}
 recap <- tribble(
   ~Model, ~shared, ~adds,
   "1. Pooled Beta", "α, β", "networks seen through a pooled detection rate",
   "2. Metaweb", "+ metaweb M, μ, σ", "possible interactions shared by all site-years",
   "3. Metaweb + abundance", "+ b0, b1, b2, r1", "detection and co-occurrence from activities",
-  "4. Interaction rates", "+ τ, η, φ", "a rate for each pair, fitted to counts") |>
-  mutate(Model = factor(Model, levels = rev(names(pal_model))), i = as.integer(Model))
+  "4. Interaction rates", "+ τ, η, φ", "a rate for each pair, fitted to counts",
+  "6. Allocated rates", "no new parameters", "each bee's rate divided among the plants") |>
+  mutate(Model = factor(Model, levels = rev(names(pal_model))), i = as.integer(Model),
+         len = 1.2 + 0.9 * (nlevels(Model) + 1 - i))
 ggplot(recap, aes(y = i)) +
-  geom_rect(aes(xmin = 0, xmax = 1.2 + 0.9 * (5 - i), ymin = i - 0.38, ymax = i + 0.38, fill = Model)) +
+  geom_rect(aes(xmin = 0, xmax = len, ymin = i - 0.38, ymax = i + 0.38, fill = Model)) +
   geom_text(aes(x = 0.1, label = Model), hjust = 0, colour = "white", fontface = "bold", size = 3.6) +
-  geom_text(aes(x = 1.2 + 0.9 * (5 - i) + 0.12, label = paste0(adds, "   [shared: ", shared, "]")),
+  geom_text(aes(x = len + 0.12, label = paste0(adds, "   [shared: ", shared, "]")),
             hjust = 0, colour = ink, size = 3.3) +
   scale_fill_manual(values = pal_model, guide = "none") +
   coord_cartesian(xlim = c(0, 11)) +

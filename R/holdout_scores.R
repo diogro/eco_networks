@@ -25,7 +25,8 @@ source("R/results.R")
 out_dir <- "data/holdout"
 dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 labels <- c(model_1 = "Pooled Beta", model_2 = "Metaweb Beta", model_3 = "Metaweb",
-            model_4 = "Metaweb + counts", model_5 = "Weighted metaweb")
+            model_4 = "Metaweb + counts", model_5 = "Weighted metaweb",
+            model_6 = "Metaweb + counts, allocated")
 variants <- c("Abundance", "Metaweb + floral", "Metaweb + pair", "Metaweb + floral + pair",
               "Metaweb + floral + counts", "Metaweb + date", "Recorded only + date")
 
@@ -58,7 +59,7 @@ preds <- preds |>
          model = factor(model, levels = c("Recorded only", "Recorded only + date", labels[1:2], "Abundance",
                                           "Metaweb", "Metaweb + floral", "Metaweb + pair", "Metaweb + counts",
                                           "Metaweb + floral + pair", "Metaweb + floral + counts",
-                                          "Metaweb + date", "Weighted metaweb")))
+                                          "Metaweb + date", "Weighted metaweb", "Metaweb + counts, allocated")))
 stopifnot(!anyNA(preds$p_rec), !anyNA(preds$model))
 
 auc <- function(p, y) {

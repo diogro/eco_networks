@@ -26,11 +26,9 @@ suppressPackageStartupMessages({
   library(patchwork)
 })
 
-# Palette: first three categorical slots (validated all-pairs for CVD) and a
-# single-hue blue ramp for probabilities.
+# pal_link, ramp_blue, ink, theme_report() and the per-network figures
+source("R/network_plots.R")
 pal_status <- c(assembling = "#257de0", mature = "#f47230", unrestored = "#00b894")
-pal_link <- c(observed = "#257de0", inferred = "#f47230", reference = "#00b894")
-ramp_blue <- c("#f4f8fd", "#cce3fd", "#84b9f3", "#338ced", "#1b64be", "#0e3d7e")
 pal_model <- c(`Observed network` = "#8c8c8c", `1. Pooled Beta` = "#257de0",
                `2. Metaweb` = "#f47230", `3. Metaweb + abundance` = "#00b894",
                `4. Interaction rates` = "#7a3e00")
@@ -38,20 +36,6 @@ pal_model <- c(`Observed network` = "#8c8c8c", `1. Pooled Beta` = "#257de0",
 ho_lab <- c(`Recorded only` = "Observed network", `Pooled Beta` = "1. Pooled Beta",
             `Metaweb Beta` = "2. Metaweb", `Metaweb` = "3. Metaweb + abundance",
             `Metaweb + counts` = "4. Interaction rates")
-ink <- "#191919"; ink_2 <- "#666666"; grid_col <- "#e6e6e6"
-
-theme_report <- function(base_size = 11) {
-  theme_minimal(base_size = base_size) +
-    theme(panel.grid.minor = element_blank(),
-          panel.grid.major = element_line(colour = grid_col, linewidth = 0.3),
-          axis.text = element_text(colour = ink_2),
-          axis.title = element_text(colour = ink_2),
-          plot.title = element_text(colour = ink, face = "bold"),
-          plot.subtitle = element_text(colour = ink_2),
-          strip.text = element_text(colour = ink, face = "bold", hjust = 0),
-          legend.position = "top", legend.justification = "left",
-          legend.title = element_blank())
-}
 theme_set(theme_report())
 ```
 
@@ -428,34 +412,6 @@ posterior probability of being a real interaction. Dots mark recorded pairs,
 sized by the number of dates they were seen on. Rows and columns are ordered
 by inferred degree.
 
-```{r matrix-fn}
-plot_matrix <- function(sy, pr = pairs, nwt = networks) {
-  d <- pr |> filter(site_year == sy)
-  plant_ord <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |> pull(plant)
-  pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(-k) |> pull(pollinator)
-  nw <- nwt |> filter(site_year == sy)
-  d |>
-    mutate(plant = factor(plant, levels = plant_ord),
-           pollinator = factor(pollinator, levels = pol_ord)) |>
-    ggplot(aes(pollinator, plant)) +
-    geom_tile(aes(fill = prob), colour = "white", linewidth = 0.4) +
-    geom_point(data = ~ filter(.x, n_detected > 0), aes(size = n_detected),
-               colour = ink, stroke = 0) +
-    scale_fill_gradientn(colours = ramp_blue, limits = c(0, 1),
-                         name = "P(real interaction)") +
-    scale_size_area(max_size = 2.6, limits = c(0, 6), breaks = 1:5,
-                    name = "Dates recorded") +
-    labs(x = NULL, y = NULL,
-         title = sprintf("%s (%s, %d dates)", sy, nw$status, nw$n_dates),
-         subtitle = sprintf("%d recorded links, %.1f expected", nw$links_observed,
-                            nw$links_expected)) +
-    theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 6.5),
-          axis.text.y = element_text(size = 7),
-          panel.grid = element_blank(),
-          legend.position = "right", legend.title = element_text(size = 9))
-}
-```
-
 ```{r matrices, fig.width = 10, fig.height = 13}
 (plot_matrix(examples[1]) + plot_matrix(examples[3])) /
   (plot_matrix(examples[4]) + plot_matrix(examples[2])) +
@@ -466,49 +422,6 @@ The same networks drawn as bipartite graphs: plants on the left, pollinators
 on the right. On the left of each pair only the recorded links; on the right
 the inferred network, every pair with posterior probability above 0.5, with
 links that were never recorded in orange.
-
-```{r bipartite-fn}
-plot_bipartite_pair <- function(sy, threshold = 0.5) {
-  d <- pairs |> filter(site_year == sy)
-  # order species by inferred degree, then spread them over [0, 1]
-  pl <- d |> group_by(plant) |> summarise(k = sum(prob)) |> arrange(k) |>
-    mutate(y = seq(0, 1, length.out = n()))
-  po <- d |> group_by(pollinator) |> summarise(k = sum(prob)) |> arrange(k) |>
-    mutate(y = seq(0, 1, length.out = n()))
-  e <- d |>
-    left_join(select(pl, plant, y_plant = y), by = "plant") |>
-    left_join(select(po, pollinator, y_pol = y), by = "pollinator") |>
-    mutate(kind = ifelse(n_detected > 0, "observed", "inferred"))
-  nodes <- bind_rows(tibble(x = 0, y = pl$y, label = pl$plant, hjust = 1),
-                     tibble(x = 1, y = po$y, label = po$pollinator, hjust = 0))
-  panel <- function(edges, title, legend = TRUE) {
-    ggplot() +
-      geom_segment(data = edges, aes(x = 0, xend = 1, y = y_plant, yend = y_pol,
-                                     colour = kind, alpha = prob),
-                   linewidth = 0.45) +
-      geom_point(data = nodes, aes(x, y), size = 1.6, colour = ink) +
-      geom_text(data = nodes, aes(x + ifelse(x == 0, -0.03, 0.03), y, label = label,
-                                  hjust = hjust), size = 2.2, colour = ink_2) +
-      scale_colour_manual(values = pal_link[c("observed", "inferred")],
-                          limits = c("observed", "inferred"), drop = FALSE,
-                          guide = if (legend) "legend" else "none",
-                          labels = c(observed = "recorded link",
-                                     inferred = "inferred, never recorded")) +
-      scale_alpha_continuous(range = c(0.35, 1), limits = c(0.5, 1), guide = "none") +
-      scale_x_continuous(limits = c(-0.75, 2.05)) +
-      labs(title = title) +
-      theme_void(base_size = 10) +
-      theme(plot.title = element_text(colour = ink, face = "bold", size = 10),
-            legend.position = "bottom", legend.title = element_blank())
-  }
-  nw <- networks |> filter(site_year == sy)
-  panel(filter(e, n_detected > 0) |> mutate(prob = 1),
-        sprintf("%s: recorded (%d links)", sy, nw$links_observed), legend = FALSE) +
-    panel(filter(e, prob > threshold),
-          sprintf("%s: inferred, P > %.1f (%d links)", sy, threshold,
-                  sum(e$prob > threshold)))
-}
-```
 
 ```{r bipartite-1, fig.width = 10, fig.height = 5.2}
 plot_bipartite_pair(examples[1]) + plot_layout(guides = "collect") &
@@ -1368,27 +1281,7 @@ m4_meta |>
 
 ```{r m4-matrices, fig.width = 10, fig.height = 6.5}
 rate_smax <- max(m4_pairs$specimens[m4_pairs$site_year %in% examples[c(1, 3)]])
-plot_rate <- function(sy) {
-  d <- m4_pairs |> filter(site_year == sy)
-  plant_ord <- d |> group_by(plant) |> summarise(k = sum(rate)) |> arrange(k) |> pull(plant)
-  pol_ord <- d |> group_by(pollinator) |> summarise(k = sum(rate)) |> arrange(-k) |> pull(pollinator)
-  d |>
-    mutate(plant = factor(plant, levels = plant_ord), pollinator = factor(pollinator, levels = pol_ord)) |>
-    ggplot(aes(pollinator, plant)) +
-    geom_tile(aes(fill = pmax(rate, 1e-3)), colour = "white", linewidth = 0.4) +
-    geom_point(data = ~ filter(.x, n_detected > 0), aes(size = specimens), colour = ink, stroke = 0) +
-    scale_fill_gradientn(colours = ramp_blue, trans = "log10", limits = c(1e-3, 10), oob = scales::squish,
-                         labels = scales::label_number(drop0trailing = TRUE),
-                         name = "Expected specimens\nper date") +
-    scale_size_area(max_size = 2.6, limits = c(0, rate_smax), name = "Specimens recorded") +
-    labs(x = NULL, y = NULL, title = sy,
-         subtitle = sprintf("%.1f expected specimens per date, %.1f recorded",
-                            sum(d$rate), sum(d$obs_rate))) +
-    theme(axis.text.x = element_text(angle = 60, hjust = 1, size = 6.5),
-          axis.text.y = element_text(size = 7), panel.grid = element_blank(),
-          legend.position = "right", legend.title = element_text(size = 9))
-}
-plot_rate(examples[1]) + plot_rate(examples[3]) + plot_layout(guides = "collect")
+plot_rate(examples[1], smax = rate_smax) + plot_rate(examples[3], smax = rate_smax) + plot_layout(guides = "collect")
 ```
 
 ### What this shows
