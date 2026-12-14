@@ -1959,7 +1959,7 @@ asl_get <- function(m, what = "slope") asl[[what]][asl$Model == m]
 ## 12. Reproducing
 
 Run from the repo root. The models are fitted with the latentweb package
-(in `latentweb/`), which needs rgraphtool ≥ 0.8.0. Each model has one
+(in `latentweb/`), which needs rgraphtool ≥ 0.10.0. Each model has one
 script that defines it and runs one chain per process.
 
 ```

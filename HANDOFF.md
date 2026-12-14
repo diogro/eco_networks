@@ -2,7 +2,7 @@
 
 Status at 5 December 2026. Branch `latent-networks` of this repo. The models
 are fitted with the latentweb package in `latentweb/`, which needs
-rgraphtool 0.8.0 (on rgraphtool `main`).
+rgraphtool 0.10.0 (on rgraphtool `main`).
 
 ## Goal
 
