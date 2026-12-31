@@ -1,8 +1,8 @@
 # Hand-off: latent plant–pollinator networks
 
 Status at 5 December 2026. Branch `latent-networks` of this repo. The models
-are fitted with the latentweb package in `latentweb/`, which needs
-rgraphtool 0.10.0 (on rgraphtool `main`).
+are fitted with the latentweb package, in its own repo beside this one
+(`../latentweb`), which needs rgraphtool 0.10.0 (on rgraphtool `main`).
 
 ## Goal
 
@@ -32,7 +32,7 @@ without proper bipartite support.
 | Lecture-style walk-through of models 1–4 (diagrams, equations, network figures drawn with rgraphtool) | `reports/model_explainer.Rmd`; render to `reports/model_explainer.html` (about 8 MB). Needs the fits of models 1–4. |
 | Paper and its code | `original paper/` (untracked) |
 | Field sampling protocol, 2014 | `sampling_protocol_2014.doc` (untracked; summarised below) |
-| The models as a package | `latentweb/` (`README.md`, `DESIGN.md`); install with `R CMD INSTALL latentweb` |
+| The models as a package | `../latentweb`, a separate repo (`README.md`, `DESIGN.md`); install with `R CMD INSTALL ../latentweb` |
 | All model outputs | `data/*/` (all ignored by git; regenerate with the commands below) |
 
 ## Pipeline
@@ -115,7 +115,7 @@ Shared across models:
    product over pairs and model 4's sampler runs unchanged
    (`detect_rate(allocation = "share")`; `"dilution"` has a free slope g,
    0 for model 4 and 1 for the share, estimated at 0.89 in a
-   3,000 + 1,000 run). See `latentweb/DESIGN.md` and the explainer.
+   3,000 + 1,000 run). See `../latentweb/DESIGN.md` and the explainer.
 
 Variants (report section 9): 3a is model 3 with bloom presence (the plant
 was in at least one quadrat of the date's floral survey, plus a "no survey"
@@ -126,7 +126,7 @@ adds δ_kt ~ N(0, ω²) in log λ, shared by every pair on a site-date; 3e and
 
 Models 2–4 pass a per-pair log-likelihood ratio to rgraphtool's
 `latent_poisson_block_state()` as a `"binary"` measurement. Model 1 and the
-variants use `llr_block_state()`, a simple graph (see `latentweb/DESIGN.md`
+variants use `llr_block_state()`, a simple graph (see `../latentweb/DESIGN.md`
 for why model 1 does). Model 4's weights live outside the block model.
 Model 5 puts them inside (rgraphtool milestone 15, done in 0.8.0): it
 predicts held-out dates slightly worse than model 4 (−0.531 against −0.521
